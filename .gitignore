@@ -1,0 +1,18 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Runtime logs, scan history, locks & temp files
+*.log
+*.lock
+*.tmp
+results.csv
+backups/
+
+# Editor / OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,23 @@
+[Unit]
+Description=USB QR scanner to F407 via UART9
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cat
+Group=cat
+SupplementaryGroups=video dialout
+WorkingDirectory=/home/cat/Documents/Codex/2026-10-27/usb-usb/usb扫码
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=usb-qr-f407
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/flock --nonblock --no-fork /home/cat/Documents/Codex/2026-10-27/usb-usb/usb扫码/.preview.lock /usr/bin/python3 /home/cat/Documents/Codex/2026-10-27/usb-usb/usb扫码/auto_scan.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

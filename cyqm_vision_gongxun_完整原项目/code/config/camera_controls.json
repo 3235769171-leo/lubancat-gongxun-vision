@@ -1,0 +1,21 @@
+{
+  "format_version": 1,
+  "enabled": true,
+  "note": "锁定USB摄像头曝光、白平衡和增益，防止自动调节导致HSV漂移。补光灯到位后可用 python3 code/camera_controls.py --set exposure_time_absolute=300 gain=64 white_balance_temperature=5500 --save 调整并保存。",
+  "controls": {
+    "auto_exposure": 1,
+    "exposure_dynamic_framerate": 0,
+    "power_line_frequency": 1,
+    "exposure_time_absolute": 260,
+    "gain": 48,
+    "white_balance_automatic": 1,
+    "white_balance_temperature": 4050,
+    "backlight_compensation": 0,
+    "brightness": 0,
+    "contrast": 34,
+    "saturation": 68,
+    "hue": 0,
+    "gamma": 300,
+    "sharpness": 40
+  }
+}

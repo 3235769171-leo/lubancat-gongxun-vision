@@ -1,0 +1,161 @@
+{
+  "format_version": 1,
+  "color_space": "OpenCV_HSV",
+  "camera_device": "/dev/v4l/by-id/usb-HBVCAM_Camera_USB_Camera_HB2025090001-video-index0",
+  "image_width": 1280,
+  "image_height": 720,
+  "calibration_file": "/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/cyqm_vision_gongxun_完整原项目/code/config/realtek_rgb_camera.yaml",
+  "colors": [
+    {
+      "color_id": 1,
+      "name": "red",
+      "display_bgr": [
+        0,
+        0,
+        255
+      ],
+      "ranges": [
+        {
+          "lower": [
+            0,
+            124,
+            42
+          ],
+          "upper": [
+            7,
+            255,
+            158
+          ]
+        },
+        {
+          "lower": [
+            163,
+            124,
+            42
+          ],
+          "upper": [
+            179,
+            255,
+            158
+          ]
+        }
+      ]
+    },
+    {
+      "color_id": 2,
+      "name": "yellow",
+      "display_bgr": [
+        0,
+        255,
+        255
+      ],
+      "ranges": [
+        {
+          "lower": [
+            26,
+            127,
+            67
+          ],
+          "upper": [
+            42,
+            255,
+            180
+          ]
+        }
+      ]
+    },
+    {
+      "color_id": 3,
+      "name": "blue",
+      "display_bgr": [
+        255,
+        0,
+        0
+      ],
+      "ranges": [
+        {
+          "lower": [
+            102,
+            181,
+            53
+          ],
+          "upper": [
+            119,
+            255,
+            150
+          ]
+        }
+      ]
+    },
+    {
+      "color_id": 4,
+      "name": "green",
+      "display_bgr": [
+        0,
+        255,
+        0
+      ],
+      "ranges": [
+        {
+          "lower": [
+            63,
+            110,
+            80
+          ],
+          "upper": [
+            78,
+            255,
+            220
+          ]
+        }
+      ]
+    },
+    {
+      "color_id": 5,
+      "name": "black",
+      "display_bgr": [
+        80,
+        80,
+        80
+      ],
+      "ranges": [
+        {
+          "lower": [
+            0,
+            0,
+            0
+          ],
+          "upper": [
+            179,
+            138,
+            61
+          ]
+        }
+      ]
+    },
+    {
+      "color_id": 6,
+      "name": "light_blue",
+      "display_bgr": [
+        255,
+        255,
+        0
+      ],
+      "ranges": [
+        {
+          "lower": [
+            94,
+            130,
+            100
+          ],
+          "upper": [
+            104,
+            255,
+            255
+          ]
+        }
+      ]
+    }
+  ],
+  "saved_at_utc": "2026-12-01T09:50:44.933219+00:00"
+}
