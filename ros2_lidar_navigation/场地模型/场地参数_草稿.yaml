@@ -1,0 +1,119 @@
+# 按用户提供的赛场图整理。单位：米；朝向：弧度，逆时针为正。
+# 这是场地几何数据草稿，尚未接入 ROS 2 障碍物识别节点。
+# null 表示待测量/待确认，绝不能按 0 处理。
+schema_version: 1
+status: draft
+
+coordinates:
+  frame_id: map
+  origin: bottom_left_corner
+  x_positive: right_on_drawing
+  y_positive: up_on_drawing
+  length_unit: m
+  angle_unit: rad
+
+# 图纸明确标注的尺寸。
+field:
+  x_min: 0.0
+  x_max: 2.4
+  y_min: 0.0
+  y_max: 2.4
+  has_physical_wall: null
+  wall_height_m: null
+
+drawing_dimensions:
+  central_cross_width_m: 0.4
+  yellow_region_width_m: 0.45
+  yellow_region_height_m: 0.45
+  start_zone_1_width_m: 0.3
+  start_zone_1_height_m: 0.3
+  raw_material_center_distance_from_right_m: [1.1, 1.3]
+  qr_center_distance_from_top_m: [1.1, 1.3]
+
+start_zones:
+  - name: start_zone_1
+    # 由右上角贴边、300 × 300 mm 推得。
+    bounds_m: {x_min: 2.1, x_max: 2.4, y_min: 2.1, y_max: 2.4}
+    needs_site_check: true
+  - name: start_zone_2
+    # 原图右下区域未单独标出尺寸，不能只按图片比例定尺寸。
+    bounds_m: null
+    side_on_drawing: bottom_right
+
+yellow_regions:
+  meaning: permanent_no_drive_zone  # 用户确认：四块黄色区域禁止行车。
+  count: 4
+  traversable: false
+  semantic_confirmed: true
+  measured_bounds_m: null
+  physical_obstacle_present: null
+  # 禁行规则不代表此处一定有雷达可见的实体，不能据此直接删除回波。
+  use_as_lidar_exclusion: false
+
+drivable_area:
+  meaning: gray_region_on_drawing  # 用户确认：灰色部分为行车区。
+  detection_focus: unknown_obstacles_in_drivable_area
+  measured_polygons_m: null
+  # 黄色禁行区必须在场地模型中持续保留，与当前是否有雷达回波无关。
+  permanent_no_drive_regions: [yellow_regions]
+
+# 示意位置仅帮助理解图纸，不能直接用于过滤雷达点或判定通道。
+# 图纸部分定位尺寸为范围；此处暂取中心 (1.2, 1.2)。
+nominal_layout:
+  for_visualization_only: true
+  assumed_cross_center_m: [1.2, 1.2]
+  yellow_region_rectangles_m:
+    - {name: upper_left, x_min: 0.55, x_max: 1.0, y_min: 1.4, y_max: 1.85}
+    - {name: upper_right, x_min: 1.4, x_max: 1.85, y_min: 1.4, y_max: 1.85}
+    - {name: lower_left, x_min: 0.55, x_max: 1.0, y_min: 0.55, y_max: 1.0}
+    - {name: lower_right, x_min: 1.4, x_max: 1.85, y_min: 0.55, y_max: 1.0}
+
+# 地面印刷图案不一定会被雷达扫到；只排除扫描高度处实际存在的设施。
+fixed_facilities:
+  - name: raw_material_area
+    side_on_drawing: top
+    footprint_bounds_m: null
+    height_m: null
+    use_as_lidar_exclusion: false
+  - name: temporary_storage_area
+    side_on_drawing: left
+    footprint_bounds_m: null
+    height_m: null
+    use_as_lidar_exclusion: false
+  - name: rough_processing_area
+    side_on_drawing: bottom
+    footprint_bounds_m: null
+    height_m: null
+    use_as_lidar_exclusion: false
+  - name: qr_area
+    side_on_drawing: right
+    footprint_bounds_m: null
+    height_m: null
+    use_as_lidar_exclusion: false
+
+# 雷达旋转中心相对地图原点的位置，必须实测。
+# yaw=0 指向地图 +x；需实际核对驱动 scan 的零角方向。
+lidar_pose:
+  frame_id: laser_link
+  x_m: null
+  y_m: null
+  yaw_rad: null
+  scan_height_m: null
+  calibrated: false
+
+obstacle_geometry:
+  shape: null
+  diameter_m: null
+  width_m: null
+  depth_m: null
+  height_m: null
+
+# 等实际路线、通道边界和所需车宽明确后填写，不在本草稿中猜测。
+corridors: []
+vehicle_clearance:
+  width_m: null
+  side_margin_m: null
+
+detector:
+  enabled: false
+  reason: field_geometry_draft_and_lidar_pose_unmeasured

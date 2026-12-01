@@ -4,6 +4,11 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
+# ROS 2 colcon build artifacts
+build/
+install/
+log/
+
 # Runtime logs, scan history, locks & temp files
 *.log
 *.lock

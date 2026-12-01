@@ -33,6 +33,17 @@ lubancat-gongxun-vision/
     ├── auto_scan.py
     ├── systemd/usb-qr-f407.service
     └── tests/
+├── ros2_lidar_navigation/           # ROS 2 Jazzy 二维激光雷达建图、赛场障碍物检测与路径跟踪模块
+│   ├── ros_ws/
+│   │   ├── src/cspc_lidar_sdk_ros2/ # 二维激光雷达 C++ ROS 2 驱动包（/scan 与 /point_cloud）
+│   │   ├── src/field_obstacle/      # 赛场矮柱障碍物检测、路线避障规划、路径跟踪与仿真 ROS 2 包
+│   │   ├── rviz-*.rviz              # 雷达、场地模型与建图 RViz2 可视化配置
+│   │   └── static-slam.yaml         # 静止建图参数配置
+│   ├── 雷达启动/                    # 一键启动/停止雷达、检查误差、仿真放障碍物与打开 RViz 脚本
+│   ├── 静止建图/                    # 激光静止建图配置与示例地图
+│   ├── 场地模型/                    # 工创赛场地尺寸与参数配置
+│   ├── stm32_guide.md               # STM32 底盘开发与通信对接指南
+│   └── STM32底盘开发与通信对接文档.docx
 ```
 
 ## 核心特性
@@ -46,6 +57,8 @@ lubancat-gongxun-vision/
 3. **双 USB 摄像头即插即用**：
    - 主视觉固定绑定 `HBVCAM` 广角摄像头；
    - 插入第二颗普通免驱 USB 摄像头后，主程序后台线程（`--qr-device auto`）或独立 `usb扫码` 会自动识别副摄进行二维码扫描，并通过共用串口上报 `AA 55 <正文> 55 AA` 及更新车载任务码大屏，互不抢占相机与串口。
+4. **ROS 2 Jazzy 激光雷达避障与路径跟踪（`ros2_lidar_navigation`）**：
+   - 配套 `d6-ros2` 容器运行 `cspc_lidar_sdk_ros2` 雷达驱动与 `field_obstacle` 赛场障碍物识别/路线规划/路径跟踪节点，支持离线雷达仿真与 RViz2 场地可视化（详见 `ros2_lidar_navigation/雷达启动/使用说明.md` 与 `ros2_lidar_navigation/stm32_guide.md`）。
 
 ## 快速使用
 

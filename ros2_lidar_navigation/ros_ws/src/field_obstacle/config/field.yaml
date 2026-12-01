@@ -1,0 +1,91 @@
+# 27工训赛赛场与激光雷达障碍物识别参数配置（默认初值，可随时按实测修改）
+# 坐标系约定：赛场左下角为原点 (0, 0)，+x 向右，+y 向上，单位：米 (m)
+
+field_w: 2.40
+field_h: 2.40
+grid_res: 0.02
+
+# 雷达旋转中心在赛场中的位置与朝向（默认假设放在右上角启停区1中心 (2.25, 2.25)，朝向场内对角 -135°）
+# 运行时也可直接用命令实时微调，无需重启：
+#   ros2 param set /obstacle_detector lidar_x 2.25
+#   ros2 param set /obstacle_detector lidar_y 2.25
+#   ros2 param set /obstacle_detector lidar_yaw_deg -135.0
+lidar_x: 2.25
+lidar_y: 2.25
+lidar_z: 0.10
+lidar_yaw_deg: -135.0
+publish_tf: true
+
+# 出发路口与默认目标路口：
+# 9 = 右上角启停区1，3 = 右下角启停区2，8 = 原料区，6 = 二维码板，4 = 暂存区，2 = 粗加工区
+start_node: 9
+default_goal_node: 8
+
+# 距离与边界过滤参数
+edge_margin: 0.05       # 离四周边线 5cm 以内的点视为围挡/墙面丢弃
+min_range: 0.12         # 近处盲区半径 (m)
+max_range: 3.50         # 最大有效测距 (m)
+
+# 多帧滞回累积与聚类去噪参数（D6 角分辨率 0.9°，10Hz）
+hit_inc: 2
+hit_dec: 1
+hit_max: 20
+hit_th: 5               # 约连续命中 3 帧（0.3秒）确认障碍物
+min_cluster_cells: 2    # 至少 2 个相邻栅格（或按远处单点情况可设为 1）
+
+# 障碍物中心补偿（默认假设圆柱直径 8cm -> 半径补偿 0.04m）
+obstacle_half_depth: 0.04
+
+# 车辆通行宽度判定（默认假设车宽 26cm + 安全余量 4cm = 至少需要 30cm 连续空隙）
+vehicle_width: 0.26
+clearance_margin: 0.04
+
+# 自身遮挡屏蔽角度范围（单位：度，相对雷达零角 [-180, 180]），例如 [[-175.0, -145.0]]
+blind_angle_deg: []
+
+# 场内需要额外忽略的固定立体设施矩形列表 [[x_min, y_min, x_max, y_max], ...]
+# （原料区转盘在 y > 2.40 场外，已被场外过滤自动排除；4个黄色禁行块为平面，雷达扫不到无需排除）
+ignore_zones: []
+
+# ===================== 任务规划（不依赖场地，可先在仿真里跑） =====================
+# 出发的启停区（比赛时由拨码开关决定）：1 = 右上，2 = 右下
+start_zone: 1
+
+# 启停区：车中心坐标 (m)、车头朝向 (度)、挂在哪个路口。启停区2的位置需按规则核对
+start_zones:
+  1: {node: 9, x: 2.25, y: 2.25, yaw_deg: 180.0}
+  2: {node: 3, x: 2.25, y: 0.35, yaw_deg: 180.0}
+
+# 工位停靠点（占位值）：车停在哪里、车头朝哪（按机械臂朝向改）
+stations:
+  二维码板: {node: 6, x: 2.15, y: 1.20, yaw_deg: 180.0}
+  原料区:   {node: 8, x: 1.20, y: 2.15, yaw_deg: 180.0}
+  粗加工区: {node: 2, x: 1.20, y: 0.40, yaw_deg: 180.0}
+  暂存区:   {node: 4, x: 0.40, y: 1.20, yaw_deg: 180.0}
+
+# 任务顺序（按规则改）。“返回启停区”表示回到出发的启停区
+mission_sequence: [二维码板, 原料区, 粗加工区, 暂存区, 原料区, 粗加工区, 暂存区, 返回启停区]
+
+mission_auto_start: false   # 真车上不要自动开始；仿真 launch 里会打开
+mission_start_delay: 3.0    # 自动开始前等待障碍识别稳定 (s)
+mission_dwell_sec: 1.0      # 仿真里每个工位停留时间 (s)，代替抓放动作
+
+vehicle_length: 0.30
+
+# 麦轮路径跟踪参数
+tracker:
+  v_max: 0.40        # 最大速度 m/s
+  a_max: 1.00        # 最大加速度 m/s^2（太大麦轮会打滑）
+  kp_pos: 2.0        # 位置比例系数（靠近终点自动减速）
+  v_corner: 0.15     # 经过中间拐点的速度 m/s
+  w_max: 2.0         # 最大角速度 rad/s
+  kp_yaw: 3.0        # 航向比例系数
+  pass_tol: 0.04     # 中间航点到这个距离就切下一个 (m)
+  goal_tol: 0.01     # 终点停车精度 (m)
+  yaw_tol_deg: 1.0   # 终点航向精度 (度)
+
+# ===================== 仿真（没有场地时用） =====================
+sim_walls: true               # 仿真场地有没有围挡
+sim_noise_std: 0.008          # 测距噪声 (m)
+sim_obstacle_radius: 0.04     # 在 RViz 里点出来的障碍物半径 (m)
+sim_obstacles: [[1.62, 2.12, 0.04]]   # 开局时的虚拟障碍物 [x, y, 半径]
