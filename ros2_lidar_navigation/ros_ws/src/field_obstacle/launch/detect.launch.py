@@ -25,7 +25,20 @@ def generate_launch_description():
         parameters=[{"config_file": LaunchConfiguration("config_file")}],
     )
 
+    mission_node = Node(
+        package="field_obstacle",
+        executable="mission_node",
+        name="mission_planner",
+        output="screen",
+        emulate_tty=True,
+        parameters=[{
+            "config_file": LaunchConfiguration("config_file"),
+            "auto_start": False,
+        }],
+    )
+
     return LaunchDescription([
         cfg_arg,
         detector_node,
+        mission_node,
     ])
