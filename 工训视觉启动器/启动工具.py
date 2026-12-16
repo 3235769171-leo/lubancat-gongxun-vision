@@ -25,7 +25,9 @@ FILES = {
 }
 
 def command(key):
-    args = ['/usr/bin/python3', '-u', str(PROJECT/'code'/TOOLS[key][1]), '--device', CAMERA]
+    venv_py = '/home/cat/ring_tools/recognition/.venv/bin/python'
+    py = venv_py if Path(venv_py).exists() else '/usr/bin/python3'
+    args = [py, '-u', str(PROJECT/'code'/TOOLS[key][1]), '--device', CAMERA]
     if key == 'main':
         args += ['--serial-device', '/dev/ttyS9', '--serial-baud', '115200']
     return args
