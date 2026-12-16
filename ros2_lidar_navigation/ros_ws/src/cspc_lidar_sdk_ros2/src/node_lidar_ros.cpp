@@ -79,8 +79,10 @@ int Scan_to_PointCloud(LaserScan &scan, sensor_msgs::msg::PointCloud2 &outscan)
 	sensor_msgs::PointCloud2Iterator<float> x(outscan, "x"), y(outscan, "y"), z(outscan, "z");
 	for (const auto &point : scan.points)
 	{
-		*x = point.range * std::cos(point.angle * M_PI / 180.0);
-		*y = point.range * std::sin(point.angle * M_PI / 180.0);
+		// COIN-D6 hardware scans clockwise; negate angle for ROS REP-103 CCW convention
+		const double rad = -point.angle * M_PI / 180.0;
+		*x = point.range * std::cos(rad);
+		*y = point.range * std::sin(rad);
 		*z = 0.0f;
 		++x; ++y; ++z;
 	}
@@ -119,7 +121,11 @@ int main(int argc, char **argv)
 	auto laser_pub = node->create_publisher<sensor_msgs::msg::LaserScan>("scan", 1);
 	auto pcloud_pub = node->create_publisher<sensor_msgs::msg::PointCloud2>("point_cloud", 10);
 
+	bool filter_enable = node->declare_parameter("filter_enable", false);
+	bool invert_cw_to_ccw = node->declare_parameter("invert_cw_to_ccw", true);
+
 	node_start();
+	node_lidar.lidar_status.FilterEnable = filter_enable;
 	
 	while(rclcpp::ok())
 	{
@@ -171,9 +177,11 @@ int main(int argc, char **argv)
 			scan_msg->time_increment = scan.config.time_increment;
 			scan_msg->range_min = scan.config.min_range;
 			scan_msg->range_max = scan.config.max_range;
-			for(int i=0; i < scan.points.size(); i++) {
-				scan_msg->ranges[i] = scan.points[i].range;
-				scan_msg->intensities[i] = scan.points[i].intensity;
+			const int n = static_cast<int>(scan.points.size());
+			for(int i=0; i < n; i++) {
+				int src = invert_cw_to_ccw ? ((n - i) % n) : i;
+				scan_msg->ranges[i] = scan.points[src].range;
+				scan_msg->intensities[i] = scan.points[src].intensity;
 			}
 			//printf("publish--------\n");
 			laser_pub->publish(*scan_msg);

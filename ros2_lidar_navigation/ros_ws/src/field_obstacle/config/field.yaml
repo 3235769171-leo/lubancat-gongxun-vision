@@ -3,17 +3,17 @@
 
 field_w: 2.40
 field_h: 2.40
-grid_res: 0.02
+grid_res: 0.03
 
-# 雷达旋转中心在赛场中的位置与朝向（默认假设放在右上角启停区1中心 (2.25, 2.25)，朝向场内对角 -135°）
+# 雷达旋转中心在赛场中的位置与朝向（启停区1中心 (2.25, 2.25)，CCW 修正后实测对齐左墙 176.8°）
 # 运行时也可直接用命令实时微调，无需重启：
 #   ros2 param set /obstacle_detector lidar_x 2.25
 #   ros2 param set /obstacle_detector lidar_y 2.25
-#   ros2 param set /obstacle_detector lidar_yaw_deg -135.0
+#   ros2 param set /obstacle_detector lidar_yaw_deg 176.8
 lidar_x: 2.25
 lidar_y: 2.25
 lidar_z: 0.10
-lidar_yaw_deg: 174.4
+lidar_yaw_deg: 176.8
 publish_tf: true
 
 # 出发路口与默认目标路口：
@@ -24,14 +24,14 @@ default_goal_node: 8
 # 距离与边界过滤参数
 edge_margin: 0.08       # 离四周边线 8cm 以内的点视为围挡/墙面丢弃
 min_range: 0.15         # 近处盲区半径 (m)
-max_range: 3.50         # 最大有效测距 (m)
+max_range: 3.60         # 最大有效测距 (m)，覆盖 2.4x2.4m 全对角线 (3.39m)
 
-# 多帧滞回累积与聚类去噪参数（D6 角分辨率 0.9°，10Hz）
+# 多帧滞回累积与聚类去噪参数（D6 角分辨率 0.9°，10Hz；适配 2~3.4m 远距细柱单射线检测）
 hit_inc: 2
 hit_dec: 1
 hit_max: 20
-hit_th: 7               # 约连续命中 4 帧（0.4秒）确认障碍物
-min_cluster_cells: 2    # 至少 2 个相邻栅格（已支持 6cm 半径合并远距碎点）
+hit_th: 4               # 连续命中 2 帧（0.2秒）即确认，滤除 1 帧随机噪点且不漏远距细柱
+min_cluster_cells: 1    # 允许远处 2.5~3.4m 仅占 1 格(3cm)的真实细柱稳定检出
 
 # 障碍物中心补偿（默认假设圆柱直径 8cm -> 半径补偿 0.04m）
 obstacle_half_depth: 0.04
