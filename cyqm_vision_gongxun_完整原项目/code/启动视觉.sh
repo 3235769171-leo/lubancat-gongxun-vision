@@ -3,7 +3,7 @@
 set -u
 
 vision_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || exit 1
-vision_python=/usr/bin/python3
+vision_python=/home/cat/ring_tools/recognition/.venv/bin/python
 vision_lock_dir="${XDG_CACHE_HOME:-$HOME/.cache}/cyqm-vision"
 
 already_running() {

@@ -46,6 +46,7 @@ class TurntableSerialCommand(IntEnum):
     ENTER_RING_STATION = 0x03
     ENTER_RING_STACKING = 0x04
     ENTER_TURNTABLE = 0x05
+    ENTER_MATERIAL_ALIGN = 0x07
     ENABLE_CONTINUOUS = 0x14
     REQUEST_ONCE = 0x15
 
@@ -85,6 +86,7 @@ class TurntableSerialLink:
     TX_MATERIAL_FUNCTION = 0x02
     TX_RING_FUNCTION = 0x03
     TX_FUNCTION = 0x05
+    TX_MATERIAL_ALIGN_FUNCTION = 0x07
     TX_TAIL = 0xDD
     QR_TX_HEADER = b"\xAA\x55"
     QR_TX_TAIL = b"\x55\xAA"
@@ -427,6 +429,43 @@ class TurntableSerialLink:
             self._disconnect(error)
             return False
 
+        return True
+
+    @classmethod
+    def encode_material_alignment(cls, center_px, border_yaw_deg: float) -> bytes:
+        """编码转盘物料对位 11 字节帧：CC 07 X_UINT16 Y_UINT16 ANGLE_FLOAT32 DD。"""
+        try:
+            x_val, y_val = center_px
+            xf, yf = float(x_val), float(y_val)
+        except (TypeError, ValueError) as error:
+            raise TurntableSerialError("物料对位中心格式无效") from error
+        if not (math.isfinite(xf) and math.isfinite(yf)):
+            raise TurntableSerialError("物料对位中心必须是有限数值")
+        cx = max(0, int(round(xf)))
+        cy = max(0, int(round(yf)))
+        if not (0 <= cx <= 0xFFFF and 0 <= cy <= 0xFFFF):
+            raise TurntableSerialError(f"物料对位中心超出uint16范围：({cx}, {cy})")
+        try:
+            ang = float(border_yaw_deg)
+        except (TypeError, ValueError) as error:
+            raise TurntableSerialError("黑线倾角格式无效") from error
+        if not math.isfinite(ang):
+            ang = 999.0
+        return struct.pack("<BBHHfB", cls.TX_HEADER, cls.TX_MATERIAL_ALIGN_FUNCTION, cx, cy, ang, cls.TX_TAIL)
+
+    def send_material_alignment(self, center_px, border_yaw_deg: float) -> bool:
+        """发送物料中心与转盘外框黑线水平倾角（CC 07 ... DD）。"""
+        try:
+            frame = self.encode_material_alignment(center_px, border_yaw_deg)
+        except TurntableSerialError as error:
+            self.last_error = str(error)
+            print(f"Serial material alignment rejected: {error}")
+            return False
+        if not self._write_frame(frame):
+            return False
+        self.sent_count += 1
+        cx, cy, _ = struct.unpack("<HHf", frame[2:10])
+        self.last_sent_center = (cx, cy)
         return True
 
     def send_center(self, center_x_px: float, center_y_px: float) -> bool:

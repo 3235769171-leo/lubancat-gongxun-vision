@@ -30,7 +30,22 @@ from 颜色标定 import load_color_config
 from material_pickup_detector import draw_material_pickup_detection
 from material_pickup_detector import load_material_pickup_config
 from material_pickup_detector import MaterialPickupDetector
+from material_center import (
+    MaterialCenter, draw_camera_center, draw_material_align_overlay,
+    draw_material_center, find_material_center,
+)
 from material_pickup_detector import MaterialPickupError
+from material_yolo import (
+    DEFAULT_CONFIDENCE as DEFAULT_MATERIAL_YOLO_CONF,
+    DEFAULT_IOU as DEFAULT_MATERIAL_YOLO_IOU,
+    DEFAULT_MATERIAL_YOLO_MODEL,
+    MaterialYoloDetector,
+    MaterialYoloError,
+    detections_in_box,
+    detections_to_material_regions,
+    draw_material_yolo_detections,
+    pick_closest_detection,
+)
 from ring_station_detector import draw_ring_station_detection
 from ring_station_detector import load_ring_station_config
 from ring_station_detector import RingStationDetectionError
@@ -48,6 +63,7 @@ from turntable_serial import TurntableReportMode
 from turntable_serial import TurntableSerialCommand
 from turntable_serial import TurntableSerialError
 from turntable_serial import TurntableSerialLink
+from turntable_border_line import INVALID_LINE_ANGLE, TurntableBorderLineDetector
 from turntable_detector import draw_turntable_detection
 from turntable_detector import load_turntable_detector_config
 from turntable_detector import TurntableDetectionError
@@ -81,6 +97,7 @@ class Mode(Enum):
     RING_STATION = "ring_station"
     RING_STACKING = "ring_stacking"
     TURNTABLE = "turntable"
+    MATERIAL_ALIGN = "material_align"
 
 
 # 模式和检测器：initialize()创建检测器，set_mode()清理历史。
@@ -89,6 +106,9 @@ turntable_detector = None
 ring_station_detector = None
 stacked_ring_detector = None
 material_pickup_detector = None
+material_yolo_detector = None
+turntable_line_detector = TurntableBorderLineDetector()
+last_material_yolo_ms = 0.0
 last_turntable_detection = None
 last_turntable_debug = None
 last_ring_station_detection = None
@@ -103,6 +123,9 @@ ring_report_mode = None
 pending_ring_request = False
 material_cycle_pending = False
 material_reported = False
+material_align_report_mode = None
+pending_material_align_request = False
+material_align_smooth = None
 
 # 两点测量：0点实时，1/2点冻结，第三击清空并等待新帧。
 measurement_points = []
@@ -129,6 +152,7 @@ def clear_reporting():
     global turntable_report_mode, pending_center_request
     global ring_report_mode, pending_ring_request
     global material_cycle_pending, material_reported
+    global material_align_report_mode, pending_material_align_request
 
     turntable_report_mode = None
     pending_center_request = False
@@ -136,6 +160,8 @@ def clear_reporting():
     pending_ring_request = False
     material_cycle_pending = False
     material_reported = False
+    material_align_report_mode = None
+    pending_material_align_request = False
 
 
 def reset_detection_history():
@@ -147,8 +173,10 @@ def reset_detection_history():
     """
     global last_turntable_detection, last_turntable_debug
     global last_ring_station_detection, last_stacked_ring_detection
-    global last_material_pickup_detection
+    global last_material_pickup_detection, material_align_smooth
 
+    material_align_smooth = None
+    turntable_line_detector.reset()
     turntable_detector.reset()
     ring_station_detector.reset()
     material_pickup_detector.reset()
@@ -193,6 +221,7 @@ def handle_serial_command(command):
     """把串口功能码转换成视觉模式和转盘上报子模式。"""
     global turntable_report_mode, pending_center_request
     global ring_report_mode, pending_ring_request
+    global material_align_report_mode, pending_material_align_request
 
     if command == TurntableSerialCommand.ENTER_IDLE:
         # 与键盘 I 共用同一入口，离开转盘模式时会同时清除检测器
@@ -210,6 +239,17 @@ def handle_serial_command(command):
         return
     if command == TurntableSerialCommand.ENTER_RING_STACKING:
         set_mode(Mode.RING_STACKING)
+        return
+    if command == TurntableSerialCommand.ENTER_MATERIAL_ALIGN:
+        set_mode(Mode.MATERIAL_ALIGN)
+        return
+    if current_mode == Mode.MATERIAL_ALIGN:
+        if command == TurntableSerialCommand.ENABLE_CONTINUOUS:
+            material_align_report_mode = TurntableReportMode.CONTINUOUS
+            pending_material_align_request = False
+        elif command == TurntableSerialCommand.REQUEST_ONCE:
+            material_align_report_mode = TurntableReportMode.ON_REQUEST
+            pending_material_align_request = True
         return
     if current_mode in (Mode.RING_STATION, Mode.RING_STACKING):
         if command == TurntableSerialCommand.ENABLE_CONTINUOUS:
@@ -251,6 +291,10 @@ def get_report_status():
             "MATERIAL_REPORTED"
             if material_reported else "MATERIAL_ARMED"
         )
+    if current_mode == Mode.MATERIAL_ALIGN:
+        if material_align_report_mode is None:
+            return "ALIGN_WAITING"
+        return f"ALIGN_{material_align_report_mode.name}"
     if current_mode != Mode.TURNTABLE:
         return "INACTIVE"
     if turntable_report_mode is None:
@@ -375,18 +419,106 @@ def process_ring_stacking(frame):
 
 
 def process_material_pickup(frame, timestamp):
-    """物料检测器确认转动和低速；每次0x02周期只允许成功发送一次。"""
-    global last_material_pickup_detection, material_cycle_pending, material_reported
+    """使用 YOLO11n RKNN 识别物料顶面与框中心；每次0x02周期只允许成功发送一次。"""
+    global last_material_pickup_detection, last_material_yolo_ms
+    global material_cycle_pending, material_reported
 
-    result = material_pickup_detector.detect(frame, timestamp=timestamp)
+    detections, yolo_ms = material_yolo_detector.detect(frame)
+    last_material_yolo_ms = yolo_ms
+    down = material_pickup_detector.config["regions"]["down"]
+    down_dets = detections_in_box(detections, down)
+    down_regions = detections_to_material_regions(down_dets)
+    result = material_pickup_detector.detect(
+        frame, timestamp=timestamp, regions_override=down_regions
+    )
     last_material_pickup_detection = result
+    down_cx = down["x"] + down["width"] / 2.0
+    down_cy = down["y"] + down["height"] / 2.0
+    target = pick_closest_detection(down_dets, down_cx, down_cy)
+    top = (
+        MaterialCenter(
+            target.center_x_px,
+            target.center_y_px,
+            target.radius_px,
+            target.center_x_px - down_cx,
+            target.center_y_px - down_cy,
+        )
+        if target is not None
+        else None
+    )
+    draw_material_yolo_detections(frame, detections, highlight=target)
     draw_material_pickup_detection(frame, result, material_pickup_detector.config)
+    draw_material_center(frame, top, down)
     if (material_cycle_pending and not material_reported
             and result.detected and result.ready):
         if serial_link.send_material_slots(*result.slot_colors):
             material_cycle_pending = False
             material_reported = True
     return result
+
+
+def process_material_align(frame, raw_frame=None):
+    """物料框中心 + 转盘赛场黑边线水平度对位模式：用 CC 07 X Y ANG DD 上报。"""
+    global material_align_smooth, pending_material_align_request, last_material_yolo_ms
+
+    height, width = frame.shape[:2]
+    line_src = raw_frame if raw_frame is not None else frame
+    line_res = turntable_line_detector.detect(line_src)
+    line_ang = line_res.angle_deg if line_res.detected else INVALID_LINE_ANGLE
+
+    detections, yolo_ms = material_yolo_detector.detect(frame)
+    last_material_yolo_ms = yolo_ms
+    target = pick_closest_detection(detections, width / 2.0, height / 2.0)
+
+    should_send = (
+        material_align_report_mode == TurntableReportMode.CONTINUOUS
+        or (
+            material_align_report_mode == TurntableReportMode.ON_REQUEST
+            and pending_material_align_request
+        )
+    )
+
+    if target is None:
+        material_align_smooth = None
+        draw_material_yolo_detections(frame, detections)
+        draw_material_align_overlay(frame, None, line_res=line_res)
+        if should_send and line_res.detected:
+            if serial_link.send_material_alignment((0, 0), line_ang):
+                if material_align_report_mode == TurntableReportMode.ON_REQUEST:
+                    pending_material_align_request = False
+        return None
+
+    top = MaterialCenter(
+        target.center_x_px,
+        target.center_y_px,
+        target.radius_px,
+        target.center_x_px - width / 2.0,
+        target.center_y_px - height / 2.0,
+    )
+    draw_material_yolo_detections(frame, detections, highlight=target)
+
+    if material_align_smooth is None:
+        sx, sy, sr = top.x_px, top.y_px, top.radius_px
+    else:
+        px, py, pr = material_align_smooth
+        if ((top.x_px - px) ** 2 + (top.y_px - py) ** 2) ** 0.5 > 45.0:
+            sx, sy, sr = top.x_px, top.y_px, top.radius_px
+        else:
+            alpha = 0.60
+            sx = alpha * top.x_px + (1.0 - alpha) * px
+            sy = alpha * top.y_px + (1.0 - alpha) * py
+            sr = alpha * top.radius_px + (1.0 - alpha) * pr
+    material_align_smooth = (sx, sy, sr)
+    smoothed = MaterialCenter(sx, sy, sr, sx - width / 2.0, sy - height / 2.0)
+    draw_material_align_overlay(frame, smoothed, line_res=line_res)
+
+    if should_send:
+        cx_send = max(1, min(9999, round(sx)))
+        cy_send = max(1, min(65535, round(sy)))
+        if serial_link.send_material_alignment((cx_send, cy_send), line_ang):
+            if material_align_report_mode == TurntableReportMode.ON_REQUEST:
+                pending_material_align_request = False
+    return smoothed
 
 
 # ---------- 4. 配置读取和摄像头 ----------
@@ -445,13 +577,31 @@ def parse_args():
         "--material-pickup-config",
         type=Path,
         default=DEFAULT_MATERIAL_PICKUP_CONFIG,
-        help="高位物料活动区、三个抓取区、形态和低速判定配置",
+        help="夹爪正下方物料抓取框、形态和低速判定配置",
     )
     parser.add_argument(
         "--material-color-config",
         type=Path,
         default=DEFAULT_MATERIAL_COLOR_CONFIG,
         help="六种物料的OpenCV HSV阈值配置",
+    )
+    parser.add_argument(
+        "--material-yolo-model",
+        type=Path,
+        default=DEFAULT_MATERIAL_YOLO_MODEL,
+        help="物料顶面 YOLO11n RKNN 模型路径",
+    )
+    parser.add_argument(
+        "--material-yolo-conf",
+        type=float,
+        default=DEFAULT_MATERIAL_YOLO_CONF,
+        help="物料 YOLO 置信度阈值",
+    )
+    parser.add_argument(
+        "--material-yolo-iou",
+        type=float,
+        default=DEFAULT_MATERIAL_YOLO_IOU,
+        help="物料 YOLO NMS IoU 阈值",
     )
     parser.add_argument(
         "--camera-reconnect-interval",
@@ -919,6 +1069,8 @@ def handle_key(key):
         set_mode(Mode.RING_STACKING)
     elif key in (ord("m"), ord("M")):
         enter_material_pickup()
+    elif key in (ord("c"), ord("C")):
+        set_mode(Mode.MATERIAL_ALIGN)
     elif key in (ord("i"), ord("I")):
         set_mode(Mode.IDLE)
     return True
@@ -1050,13 +1202,14 @@ def print_runtime_status(result, measured_fps, frame_count):
             f"FPS={measured_fps:5.1f} "
             f"State={material_result.state} "
             f"Count={material_result.material_count} "
-            f"Slots={material_result.slot_colors} "
+            f"Down={material_result.slot_colors[2]} "
             f"Speed={material_result.max_speed_px_s:.1f}px/s "
             f"Motion={material_result.motion_confirmed} "
             f"Move={material_result.moving_frames}/"
             f"{material_result.required_moving_frames} "
             f"Low={material_result.low_speed_frames}/"
             f"{material_result.required_low_speed_frames} "
+            f"YOLO={last_material_yolo_ms:.1f}ms "
             f"Detect={material_result.processing_ms:.1f}ms "
             f"Ready={material_result.ready} "
             f"Detail={material_result.detail} "
@@ -1085,11 +1238,11 @@ def print_waiting_status():
 
 
 # ---------- 6. 初始化与主循环 ----------
-def initialize(args):
+def initialize(args, *, link=None):
     """只在启动时读取配置、创建检测器和串口，摄像头在read_camera中按需打开。"""
     global settings, undistort_enabled, map1, map2, serial_link, qr_scanner
     global turntable_detector, ring_station_detector
-    global material_pickup_detector, stacked_ring_detector
+    global material_pickup_detector, material_yolo_detector, stacked_ring_detector
     global current_mode, camera_next_retry, camera_last_error, window_name
 
     settings = args
@@ -1149,11 +1302,19 @@ def initialize(args):
     )
     turntable_detector = TurntableDetector(turntable_config, material_seeder)
     ring_station_detector = RingStationDetector(ring_station_config)
+    if material_yolo_detector is not None:
+        material_yolo_detector.close()
+        material_yolo_detector = None
     material_pickup_detector = MaterialPickupDetector(material_pickup_config, material_color_config)
+    material_yolo_detector = MaterialYoloDetector(
+        model_path=getattr(args, "material_yolo_model", DEFAULT_MATERIAL_YOLO_MODEL),
+        confidence_threshold=getattr(args, "material_yolo_conf", DEFAULT_MATERIAL_YOLO_CONF),
+        iou_threshold=getattr(args, "material_yolo_iou", DEFAULT_MATERIAL_YOLO_IOU),
+    )
     stacked_ring_detector = StackedRingDetector(stacked_ring_config, ring_station_config)
     stacked_ring_detector.set_camera_geometry(camera_geometry_signature(
         args.width, args.height, undistort_enabled, args.calibration))
-    serial_link = TurntableSerialLink(
+    serial_link = link if link is not None else TurntableSerialLink(
         device=args.serial_device, baudrate=args.serial_baud,
         reconnect_interval_s=args.serial_reconnect_interval,
     )
@@ -1167,16 +1328,47 @@ def initialize(args):
     window_name = "Undistorted Camera" if undistort_enabled else "Raw Camera"
 
 
-def run(args):
+def run(args, *, pickup_link=None, initial_mode=Mode.MATERIAL_PICKUP,
+        initial_continuous=False):
     """主流程：命令 → 相机 → 图像处理 → 模式分派 → 显示 → 按键。"""
-    initialize(args)
+    global window_name, material_align_report_mode
+    auto_pick = pickup_link is not None
+    # 主控等待 30 秒，自动启动的识别需在本次请求有效期内结束。
+    deadline = time.monotonic() + 29.5
+    initialize(args, link=pickup_link)
+
+    def poll_commands():
+        nonlocal deadline
+        for command in serial_link.poll_commands():
+            handle_serial_command(command)
+            if command in (
+                TurntableSerialCommand.ENTER_MATERIAL_PICKUP,
+                TurntableSerialCommand.ENTER_MATERIAL_ALIGN,
+            ):
+                deadline = time.monotonic() + 29.5
+        return not auto_pick or (
+            current_mode in (Mode.MATERIAL_PICKUP, Mode.MATERIAL_ALIGN)
+            and serial_link.connected
+            and time.monotonic() < deadline
+        )
+
     try:
+        if auto_pick:
+            if initial_mode == Mode.MATERIAL_ALIGN:
+                window_name = "K3 - Material Align"
+                set_mode(Mode.MATERIAL_ALIGN)
+                if initial_continuous:
+                    material_align_report_mode = TurntableReportMode.CONTINUOUS
+            else:
+                window_name = "K1 - Material Pickup"
+                enter_material_pickup()
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(window_name, args.width, args.height)
-        cv2.namedWindow(task_window_name, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(task_window_name, 760, 320)
         displayed_task_code = serial_link.last_task_code
-        cv2.imshow(task_window_name, draw_task_code_window(displayed_task_code))
+        if not auto_pick:
+            cv2.namedWindow(task_window_name, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(task_window_name, 760, 320)
+            cv2.imshow(task_window_name, draw_task_code_window(displayed_task_code))
         cv2.setMouseCallback(window_name, handle_mouse)
 
         frame_times = deque(maxlen=90)
@@ -1208,19 +1400,22 @@ def run(args):
 
         while True:
             # 1. 先接收命令与副摄像头扫码结果；即使主相机断线，也持续响应串口。
-            for command in serial_link.poll_commands():
-                handle_serial_command(command)
+            if not poll_commands():
+                break
             if qr_scanner is not None:
                 for qr_text, qr_attempt in qr_scanner.poll_codes():
                     if not serial_link.send_qr_code(qr_text):
                         qr_scanner.requeue_for_retry(qr_text, qr_attempt)
-            if serial_link.last_task_code != displayed_task_code:
+            if not auto_pick and serial_link.last_task_code != displayed_task_code:
                 displayed_task_code = serial_link.last_task_code
                 cv2.imshow(task_window_name, draw_task_code_window(displayed_task_code))
 
             # 2. 获取最新帧及其真实到帧时间戳。断线只清检测历史，保留模式和待发送请求。
             raw = read_camera()
             now = time.monotonic()
+            # USB 冷启动可能花时间，取帧期间收到的取消指令优先于识别。
+            if auto_pick and not poll_commands():
+                break
             if raw is None:
                 if camera_was_connected:
                     reset_detection_history()
@@ -1266,6 +1461,8 @@ def run(args):
                 result = process_ring_station(frame)
             elif current_mode == Mode.RING_STACKING:
                 result = process_ring_stacking(frame)
+            elif current_mode == Mode.MATERIAL_ALIGN:
+                result = process_material_align(frame, raw_frame=raw)
 
             # 5. 更新帧率、显示画面，每秒打印一次状态。
             frame_count += 1
@@ -1275,10 +1472,16 @@ def run(args):
                 elapsed = frame_times[-1] - frame_times[0]
                 if elapsed > 0.0:
                     measured_fps = (len(frame_times) - 1) / elapsed
+            draw_camera_center(frame)
             draw_status(frame, current_mode, measured_fps, frame_count)
             if current_mode == Mode.MEASUREMENT:
                 draw_measurement(frame)
             cv2.imshow(window_name, frame)
+            if auto_pick and current_mode == Mode.MATERIAL_PICKUP and material_reported:
+                # 已经回传，立即释放相机。只保留最后一帧让操作者看清结果。
+                close_camera()
+                cv2.waitKey(2000)
+                break
             if now - last_terminal_output >= 1.0:
                 print_runtime_status(result, measured_fps, frame_count)
                 last_terminal_output = now
@@ -1289,7 +1492,10 @@ def run(args):
     finally:
         if qr_scanner is not None:
             qr_scanner.close()
-        serial_link.close()
+        if not auto_pick:
+            serial_link.close()
+        if material_yolo_detector is not None:
+            material_yolo_detector.close()
         close_camera()
         cv2.destroyAllWindows()
 
@@ -1310,6 +1516,7 @@ def main():
         RingStationDetectionError,
         StackedRingDetectionError,
         MaterialPickupError,
+        MaterialYoloError,
         ColorCalibrationError,
         cv2.error,
     ) as error:

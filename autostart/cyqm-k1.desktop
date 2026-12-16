@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=工训视觉 K1 串口唤醒
+Comment=等待 STM32 的 0x02/0x03/0x07 指令，按需打开 HBVCAM 与 NPU 模型
+Exec=/home/cat/ring_tools/recognition/.venv/bin/python -Bu /home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/cyqm_vision_gongxun_完整原项目/code/k1_vision.py --device /dev/v4l/by-id/usb-HBVCAM_Camera_USB_Camera_HB2025090001-video-index0 --serial-device /dev/ttyS9 --serial-baud 115200
+Path=/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/cyqm_vision_gongxun_完整原项目/code
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
