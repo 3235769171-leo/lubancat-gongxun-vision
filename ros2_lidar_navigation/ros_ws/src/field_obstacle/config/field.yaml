@@ -13,7 +13,7 @@ grid_res: 0.02
 lidar_x: 2.25
 lidar_y: 2.25
 lidar_z: 0.10
-lidar_yaw_deg: -135.0
+lidar_yaw_deg: 174.4
 publish_tf: true
 
 # 出发路口与默认目标路口：
@@ -22,16 +22,16 @@ start_node: 9
 default_goal_node: 8
 
 # 距离与边界过滤参数
-edge_margin: 0.05       # 离四周边线 5cm 以内的点视为围挡/墙面丢弃
-min_range: 0.12         # 近处盲区半径 (m)
+edge_margin: 0.08       # 离四周边线 8cm 以内的点视为围挡/墙面丢弃
+min_range: 0.15         # 近处盲区半径 (m)
 max_range: 3.50         # 最大有效测距 (m)
 
 # 多帧滞回累积与聚类去噪参数（D6 角分辨率 0.9°，10Hz）
 hit_inc: 2
 hit_dec: 1
 hit_max: 20
-hit_th: 5               # 约连续命中 3 帧（0.3秒）确认障碍物
-min_cluster_cells: 2    # 至少 2 个相邻栅格（或按远处单点情况可设为 1）
+hit_th: 7               # 约连续命中 4 帧（0.4秒）确认障碍物
+min_cluster_cells: 2    # 至少 2 个相邻栅格（已支持 6cm 半径合并远距碎点）
 
 # 障碍物中心补偿（默认假设圆柱直径 8cm -> 半径补偿 0.04m）
 obstacle_half_depth: 0.04

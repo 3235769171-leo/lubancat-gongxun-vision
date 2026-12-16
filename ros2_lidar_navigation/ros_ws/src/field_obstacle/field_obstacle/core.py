@@ -223,10 +223,13 @@ class FieldObstacleCore:
         visited = set()
         clusters: List[Dict] = []
 
+        # 半径 3 格（6cm）邻域聚类，避免 2m 远处 0.9° 激光射线间隔(~3.5cm)把同一障碍物切碎成多个红块
+        merge_r = max(1, int(round(0.06 / self.res)))
         neighbors = [
-            (-1, -1), (0, -1), (1, -1),
-            (-1, 0),           (1, 0),
-            (-1, 1),  (0, 1),  (1, 1),
+            (dx, dy)
+            for dy in range(-merge_r, merge_r + 1)
+            for dx in range(-merge_r, merge_r + 1)
+            if (dx != 0 or dy != 0) and (dx * dx + dy * dy) <= merge_r * merge_r + 1
         ]
 
         for cell in active_cells:
