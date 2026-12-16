@@ -10,6 +10,7 @@ import time
 import traceback
 
 import main as vision
+from route_wire import service_request
 from turntable_serial import TurntableSerialCommand, TurntableSerialLink
 
 
@@ -77,6 +78,10 @@ def listen(args):
                 try:
                     commands = link.poll_commands()
                     wake_mode, wake_cont = _resolve_wake_request(commands)
+                    if wake_mode is None:
+                        service_request(link)
+                    else:
+                        link.route_request = None
                     if wake_mode == vision.Mode.RING_STATION:
                         # 释放 /dev/ttyS9 交给 ring_align_serial.py 独立收发 0x03/0x01。
                         link.close()
@@ -93,6 +98,7 @@ def listen(args):
                                 initial_mode=wake_mode,
                                 initial_continuous=wake_cont,
                             )
+                            link.route_request = None
                         except Exception:
                             traceback.print_exc()
                             link.close()

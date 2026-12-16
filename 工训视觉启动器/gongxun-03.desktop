@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=03 物料抓取区域标定
+Comment=工训视觉：物料抓取区域标定
+Exec=/usr/bin/python3 "/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/工训视觉启动器/启动工具.py" regions
+Path=/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/工训视觉启动器
+Icon=applications-graphics
+Terminal=false
+StartupNotify=false
+Categories=Education;

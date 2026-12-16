@@ -15,6 +15,7 @@ def generate_launch_description():
         default_value=default_cfg,
         description="Path to field.yaml config file",
     )
+    zone = LaunchConfiguration("start_zone")
 
     detector_node = Node(
         package="field_obstacle",
@@ -22,7 +23,8 @@ def generate_launch_description():
         name="obstacle_detector",
         output="screen",
         emulate_tty=True,
-        parameters=[{"config_file": LaunchConfiguration("config_file")}],
+        parameters=[{"config_file": LaunchConfiguration("config_file"),"start_zone":zone,
+                     "capture_file": LaunchConfiguration("capture_file")}],
     )
 
     mission_node = Node(
@@ -34,11 +36,14 @@ def generate_launch_description():
         parameters=[{
             "config_file": LaunchConfiguration("config_file"),
             "auto_start": False,
+            "start_zone":zone,
         }],
     )
 
     return LaunchDescription([
         cfg_arg,
+        DeclareLaunchArgument("start_zone", default_value="1"),
+        DeclareLaunchArgument("capture_file", default_value="none"),
         detector_node,
         mission_node,
     ])

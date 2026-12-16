@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=11 YOLO圆环与黑线实时预览
+Comment=便携屏实时预览 RK3588 YOLO11n 2号圆环精修圆心与60度黑线水平度
+Exec=/home/cat/ring_tools/recognition/.venv/bin/python -u /home/cat/ring_tools/recognition/ring_align_serial.py --wait-cmd
+Path=/home/cat/ring_tools/recognition
+Terminal=false
+StartupNotify=false
+Icon=camera-web
+Categories=Utility;Development;

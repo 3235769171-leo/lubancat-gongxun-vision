@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=10 YOLO物料识别实时预览
+Comment=便携屏实时预览 RK3588 YOLO11n 物料识别与转盘黑线检测
+Exec=/home/cat/ring_tools/recognition/.venv/bin/python -u /home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/cyqm_vision_gongxun_完整原项目/code/yolo_material_preview.py
+Path=/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/cyqm_vision_gongxun_完整原项目/code
+Terminal=false
+StartupNotify=false
+Icon=camera-web
+Categories=Utility;Development;

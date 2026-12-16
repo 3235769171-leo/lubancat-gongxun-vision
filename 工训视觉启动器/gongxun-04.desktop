@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=04 转盘参数设置
+Comment=工训视觉：转盘参数设置
+Exec=/usr/bin/python3 "/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/工训视觉启动器/启动工具.py" turntable
+Path=/home/cat/Documents/Codex/2026-11-09/usb-mipi/outputs/工训视觉启动器
+Icon=applications-science
+Terminal=false
+StartupNotify=false
+Categories=Education;

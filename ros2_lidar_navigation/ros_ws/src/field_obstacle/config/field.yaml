@@ -5,7 +5,8 @@ field_w: 2.40
 field_h: 2.40
 grid_res: 0.03
 
-# 雷达旋转中心在赛场中的位置与朝向（启停区1中心 (2.25, 2.25)，CCW 修正后实测对齐左墙 176.8°）
+# 1 区静止时的雷达地图位姿。2 区由两区车体位姿旋转平移，待实车复核。
+capture_frames: 12
 # 运行时也可直接用命令实时微调，无需重启：
 #   ros2 param set /obstacle_detector lidar_x 2.25
 #   ros2 param set /obstacle_detector lidar_y 2.25
@@ -51,17 +52,17 @@ ignore_zones: []
 # 出发的启停区（比赛时由拨码开关决定）：1 = 右上，2 = 右下
 start_zone: 1
 
-# 启停区：车中心坐标 (m)、车头朝向 (度)、挂在哪个路口。启停区2的位置需按规则核对
+# CAL16 车中心。ROS 地图朝右为 0°，逆时针为正。
 start_zones:
-  1: {node: 9, x: 2.25, y: 2.25, yaw_deg: 180.0}
-  2: {node: 3, x: 2.25, y: 0.35, yaw_deg: 180.0}
+  1: {node: 9, x: 2.25, y: 2.25, yaw_deg: -90.0}
+  2: {node: 3, x: 2.25, y: 0.15, yaw_deg: 90.0}
 
-# 工位停靠点（占位值）：车停在哪里、车头朝哪（按机械臂朝向改）
+# 对应 STM32 RunMapRoute 的停车点，二维码沿用出发朝向
 stations:
-  二维码板: {node: 6, x: 2.15, y: 1.20, yaw_deg: 180.0}
-  原料区:   {node: 8, x: 1.20, y: 2.15, yaw_deg: 180.0}
-  粗加工区: {node: 2, x: 1.20, y: 0.40, yaw_deg: 180.0}
-  暂存区:   {node: 4, x: 0.40, y: 1.20, yaw_deg: 180.0}
+  二维码板: {node: 6, x: 2.10, y: 1.20, yaw_deg: -90.0, face_start: true}
+  原料区:   {node: 8, x: 1.20, y: 2.02, yaw_deg: 180.0}
+  粗加工区: {node: 2, x: 1.20, y: 0.35, yaw_deg: 0.0}
+  暂存区:   {node: 4, x: 0.35, y: 1.20, yaw_deg: -90.0}
 
 # 任务顺序（按规则改）。“返回启停区”表示回到出发的启停区
 mission_sequence: [二维码板, 原料区, 粗加工区, 暂存区, 原料区, 粗加工区, 暂存区, 返回启停区]

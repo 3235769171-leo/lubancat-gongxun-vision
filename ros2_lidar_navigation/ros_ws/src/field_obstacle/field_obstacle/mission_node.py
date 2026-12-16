@@ -4,14 +4,14 @@
 - 订阅 /network_status（障碍识别节点发布的路段/路口状态）、/tracker_status、/mission_cmd
 - 发布 /current_path（当前这一段，给跟踪器）、/mission_path（剩余全程预览）、
        /mission_plan（JSON）、/mission_status（JSON）、/mission_markers（工位停靠点）
-- 走到半路发现当前路线被新障碍物堵住时：退回最近经过的路口，重新规划。
+- 仅接受本区开局锁图，一次预检全程。复位重放沿用同一张地图。
 控制指令（/mission_cmd）：start / stop / reset
 """
 import json
 import math
 import time
 
-from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
 import rclpy
 from rclpy.node import Node
@@ -21,7 +21,7 @@ from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .config_util import load_config
-from .core import NODES, SEGMENTS, FieldObstacleCore
+from .core import NODES, FieldObstacleCore
 from .mission import MissionPlanner
 from .text_marker import make_zh_text_marker
 
@@ -46,7 +46,6 @@ class MissionNode(Node):
 
         self.core = FieldObstacleCore(cfg)
         self.planner = MissionPlanner(cfg)
-        self.seg_of_pair = {frozenset((s["u"], s["v"])): s["id"] for s in SEGMENTS}
 
         self.tf_buf = Buffer()
         self.tf_lis = TransformListener(self.tf_buf, self)
@@ -58,16 +57,13 @@ class MissionNode(Node):
         self.create_subscription(String, "/network_status", self.on_network, 10)
         self.create_subscription(String, "/tracker_status", self.on_tracker, 10)
         self.create_subscription(String, "/mission_cmd", self.on_cmd, 10)
-        self.create_subscription(PoseWithCovarianceStamped, "/initialpose", self.on_rviz_trigger, 10)
-        self.create_subscription(PointStamped, "/clicked_point", self.on_rviz_trigger, 10)
-        self.create_subscription(PoseStamped, "/goal_pose", self.on_goal_pose, 10)
-
+        self.plan = []
+        self.lock_stamp = None
         self.seg = None
         self.nodes = None
         self.state = "IDLE"
         self.leg_index = 0
         self.leg = None
-        self.leg_snapshot = {}
         self.last_node = None
         self.path_stamp = None
         self.dwell_until = 0.0
@@ -90,51 +86,18 @@ class MissionNode(Node):
         except Exception:
             return None
 
-    def pair_status(self, a, b):
-        sid = self.seg_of_pair.get(frozenset((a, b)))
-        return self.seg[sid]["status"] if sid else "clear"
-
-    # ---------- 回调 ----------
     def on_network(self, msg: String):
-        data = json.loads(msg.data)
-        self.seg = data["segments"]
-        self.nodes = {int(k): v for k, v in data["nodes"].items()}
-        if self.state == "RUNNING" and self.leg:
-            self.check_replan()
-        elif self.state in ("DONE", "IDLE", "STOPPED") and self.seg:
-            self.publish_idle_preview()
-
-    def on_rviz_trigger(self, _msg):
-        """用户在 RViz 里点了新障碍物时，若上次任务已跑完(DONE)，1.5秒待障碍识别稳定后自动重跑一轮。"""
-        if self.state in ("DONE", "IDLE", "STOPPED"):
-            self.get_logger().info("检测到 RViz 点击新障碍物，1.2 秒后自动启动新一轮任务演示...")
-            self.state = "IDLE"
-            self.auto_done = False
-            self.t0 = time.monotonic() - float(self.get_parameter("start_delay").value) + 1.2
-
-    def on_goal_pose(self, msg: PoseStamped):
-        """用户在 RViz 里点 2D Goal Pose 时，让小车立刻从当前位置规划并开往最近的工位/路口。"""
-        if self.seg is None:
+        if self.lock_stamp is not None:
             return
-        gx, gy = msg.pose.position.x, msg.pose.position.y
-        best_nid = self.planner.nearest_node(gx, gy)
-        # 查找该路口对应的工位名
-        target_name = None
-        for name, st in self.planner.stations.items():
-            if int(st["node"]) == best_nid:
-                target_name = name
-                break
-        if target_name is None:
-            target_name = "返回启停区" if best_nid in (3, 9) else "原料区"
-        xy = self.robot_xy() or (NODES[self.last_node or 9]["x"], NODES[self.last_node or 9]["y"])
-        from_node = self.planner.nearest_node(xy[0], xy[1])
-        self.get_logger().info("收到 RViz 2D Goal Pose (%.2f, %.2f) -> 立刻前往 %s(路口%d)" % (gx, gy, target_name, best_nid))
-        # 找到 sequence 中匹配该工位的段或临时走完剩余序列
-        for idx, seq_name in enumerate(self.planner.sequence):
-            if seq_name == target_name:
-                self.leg_index = idx
-                break
-        self.start_leg(xy, from_node)
+        data = json.loads(msg.data)
+        if not data.get("locked") or data.get("start_zone") != self.zone or not data.get("stamp_ns"):
+            return
+        self.lock_stamp = data["stamp_ns"]
+        self.seg,self.nodes = self.core.evaluate_network(data["obstacles"])
+        self.plan = self.planner.plan_sequence(self.core,self.zone,self.seg,self.nodes)
+        self.publish_preview()
+        self.get_logger().info("锁图完成，任务路线 " + " | ".join(
+            "-".join(map(str,l["node_chain"])) if l["reachable"] else l["warning"] for l in self.plan))
 
     def on_tracker(self, msg: String):
         data = json.loads(msg.data)
@@ -158,6 +121,7 @@ class MissionNode(Node):
             self.state = "IDLE"
             self.leg_index = 0
             self.leg = None
+            self.path_stamp = None
             self.auto_done = True
             self.publish_path(self.pub_cur, [], 0.0)
             self.get_logger().info("任务已复位，发送 start 重新开始")
@@ -176,66 +140,44 @@ class MissionNode(Node):
                 self.start_mission()
 
         if self.state == "DWELL" and time.monotonic() >= self.dwell_until:
-            prev = self.planner.target_of(self.leg["target"], self.zone)
-            self.leg_index += 1
-            if self.leg_index >= len(self.planner.sequence):
+            if self.leg_index + 1 >= len(self.planner.sequence):
                 self.state = "DONE"
                 self.publish_path(self.pub_cur, [], 0.0)
                 self.get_logger().info("全部任务完成！")
                 return
-            start_xy = self.robot_xy() or (prev["x"], prev["y"])
-            self.start_leg(start_xy, int(prev["node"]))
+            self.leg_index += 1
+            self.start_leg()
 
     def start_mission(self):
-        if self.seg is None:
-            self.get_logger().warn("还没收到 /network_status，障碍识别节点是否在运行？")
+        if not self.plan:
+            self.get_logger().warn("等待开局锁图")
+            return
+        self.path_stamp = None
+        if not self.plan[-1]["reachable"]:
+            self.state = "FAILED"
+            self.leg = self.plan[-1]
+            self.leg_index = self.leg["index"]
+            self.publish_path(self.pub_cur, [], 0.0)
+            self.get_logger().error("全程预检失败，未发车：" + self.leg["warning"])
             return
         sz = self.planner.start_zones[self.zone]
+        xy = self.robot_xy()
+        if xy and math.dist(xy,(sz["x"],sz["y"])) > 0.04:
+            self.state = "STOPPED"
+            self.get_logger().warn("请先回到启停区再重放")
+            return
         self.leg_index = 0
         self.last_node = int(sz["node"])
-        start_xy = self.robot_xy() or (sz["x"], sz["y"])
-        self.get_logger().info("任务开始：从启停区%d出发" % self.zone)
-        self.start_leg(start_xy, int(sz["node"]))
+        self.start_leg()
 
-    def start_leg(self, from_xy, from_node):
-        name = self.planner.sequence[self.leg_index]
-        leg = self.planner.plan_leg(self.core, from_xy, from_node, name, self.zone, self.seg, self.nodes, self.leg_index)
-        if not leg["reachable"]:
-            self.state = "FAILED"
-            self.publish_path(self.pub_cur, [], 0.0)
-            self.get_logger().error("第%d段去 %s 规划失败：%s" % (self.leg_index + 1, name, leg["warning"]))
-            return
-        self.leg = leg
-        chain = leg["node_chain"]
-        self.leg_snapshot = {
-            "segs": {(a, b): self.pair_status(a, b) for a, b in zip(chain, chain[1:])},
-            "nodes": {n: self.nodes[n]["status"] for n in chain[1:-1]},
-        }
+    def start_leg(self):
+        self.leg = self.plan[self.leg_index]
+        leg = self.leg
         self.state = "RUNNING"
-        self.path_stamp = self.publish_path(self.pub_cur, leg["waypoints"], math.radians(leg["yaw_deg"]))
+        self.path_stamp = self.publish_path(self.pub_cur,leg["waypoints"],math.radians(leg["yaw_deg"]))
         self.get_logger().info("第%d段 -> %s：路口 %s，长 %.2f m %s" % (
-            self.leg_index + 1, name, "-".join(map(str, chain)), leg["length"], leg["warning"]))
+            self.leg_index+1,leg["target"],"-".join(map(str,leg["node_chain"])),leg["length"],leg["mode"]))
         self.publish_preview()
-
-    def check_replan(self):
-        chain = self.leg["node_chain"]
-        reason = None
-        for (a, b), before in self.leg_snapshot["segs"].items():
-            now = self.pair_status(a, b)
-            if now != before and now in ("blocked", "offset"):
-                reason = "路段 %d-%d 变为%s" % (a, b, "堵死" if now == "blocked" else "需偏移")
-                break
-        if reason is None:
-            for n, before in self.leg_snapshot["nodes"].items():
-                if self.nodes[n]["status"] == "blocked" and before != "blocked":
-                    reason = "路口 %d 被堵" % n
-                    break
-        if reason is None:
-            return
-        xy = self.robot_xy()
-        from_node = self.last_node if self.last_node is not None else chain[0]
-        self.get_logger().warn("%s，从路口%d重新规划" % (reason, from_node))
-        self.start_leg(xy or (NODES[from_node]["x"], NODES[from_node]["y"]), from_node)
 
     # ---------- 发布 ----------
     def publish_path(self, pub, waypoints, yaw):
@@ -252,22 +194,17 @@ class MissionNode(Node):
         return [p.header.stamp.sec, p.header.stamp.nanosec]
 
     def publish_preview(self):
-        tgt = self.planner.target_of(self.leg["target"], self.zone)
-        rest = self.planner.plan_sequence(self.core, self.zone, self.seg, self.nodes,
-                                          self.leg_index + 1, (tgt["x"], tgt["y"]), int(tgt["node"]))
-        legs = [self.leg] + rest
-        pts = [wp for lg in legs for wp in lg["waypoints"]]
-        self.publish_path(self.pub_all, pts, 0.0)
-        m = String()
-        m.data = json.dumps({"start_zone": self.zone, "current_leg": self.leg_index, "legs": legs}, ensure_ascii=False)
-        self.pub_plan.publish(m)
-
-    def publish_idle_preview(self):
-        legs = self.planner.plan_sequence(self.core, self.zone, self.seg, self.nodes, 0)
-        pts = [wp for lg in legs for wp in lg["waypoints"]]
-        self.publish_path(self.pub_all, pts, 0.0)
+        if not self.plan:
+            return
+        valid = self.plan[-1]["reachable"]
+        pts = [wp for lg in self.plan for wp in lg["waypoints"]] if valid else []
+        self.publish_path(self.pub_all,pts,0.0)
+        self.pub_plan.publish(String(data=json.dumps({
+            "start_zone": self.zone, "stamp_ns": self.lock_stamp, "locked": True,
+            "reachable": valid,"current_leg": self.leg_index, "legs": self.plan},ensure_ascii=False)))
 
     def publish_status(self):
+        self.publish_preview()
         st = String()
         st.data = json.dumps({
             "state": self.state,
@@ -308,7 +245,11 @@ class MissionNode(Node):
 
         # 顶部实时状态横幅：显示当前第几段和目标区域
         cur_target = self.leg["target"] if self.leg else "待命"
-        banner_text = f"当前({self.leg_index + 1}-8):{cur_target}"
+        if self.state == "DONE":
+            cur_target = "返回启停区"
+        elif self.state == "FAILED":
+            cur_target = "堵"
+        banner_text = f"当前({self.leg_index+1}-{len(self.planner.sequence)}):{cur_target}"
         ma.markers.append(make_zh_text_marker(
             "map", stamp, "station_labels", 99,
             banner_text, 1.20, -0.28, 0.05,

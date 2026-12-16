@@ -3,7 +3,7 @@
 ROS 2 障碍物识别与路网规划节点。
 功能：
 1. 订阅 /scan，并根据参数 (lidar_x, lidar_y, lidar_yaw_deg) 发布 map -> laser_link 的静态/动态 TF。
-   支持 ros2 param set 实时修改雷达位姿，RViz 中立即对齐。
+   仅在开局接收连续有效扫描，锁图后不再接收新扫描。
 2. 将扫描点换算到 map 坐标系，过滤场外与围挡点，进行多帧累积与聚类、中心补偿。
 3. 判定 12 条路段和 9 个路口的通行状态（通 / 偏移通过 / 堵死），并用 Dijkstra 规划到各工位的最短路线。
 4. 发布：
@@ -32,6 +32,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
 from .core import FieldObstacleCore, NO_DRIVE_ZONES, NODES, SEGMENTS, STATIONS
+from .mission import opening_pose, MissionPlanner
+from .opening import validate_record,valid_frame,frame_of
 from .text_marker import make_zh_text_marker
 
 
@@ -64,13 +66,18 @@ class ObstacleDetectorNode(Node):
                 file_cfg = yaml.safe_load(f) or {}
             self.get_logger().info(f"已加载场地配置文件: {cfg_file}")
 
-        # 声明可在运行时动态调整的 ROS 参数
-        self.declare_parameter("lidar_x", float(file_cfg.get("lidar_x", 2.25)))
-        self.declare_parameter("lidar_y", float(file_cfg.get("lidar_y", 2.25)))
-        self.declare_parameter("lidar_z", float(file_cfg.get("lidar_z", 0.10)))
-        self.declare_parameter("lidar_yaw_deg", float(file_cfg.get("lidar_yaw_deg", -135.0)))
+        self.zone = self.declare_parameter("start_zone", int(file_cfg.get("start_zone", 1))).value
+        lx,ly,angle = opening_pose(file_cfg,self.zone)
+        self.declare_parameter("lidar_x", float(lx))
+        self.declare_parameter("lidar_y", float(ly))
+        self.declare_parameter("lidar_z", float(file_cfg.get("lidar_z",0.1)))
+        self.declare_parameter("lidar_yaw_deg", float(angle))
         self.declare_parameter("publish_tf", bool(file_cfg.get("publish_tf", True)))
-        self.declare_parameter("start_node", int(file_cfg.get("start_node", 9)))
+        self.declare_parameter("start_node", int(MissionPlanner(file_cfg).start_zones[self.zone]["node"]))
+        self.required = max(3, int(file_cfg.get("capture_frames",12)))
+        self.snapshot = None
+        self.last_ns = 0
+        self.pose_key = None
         self.declare_parameter("default_goal_node", int(file_cfg.get("default_goal_node", 8)))
 
         self.declare_parameter("edge_margin", float(file_cfg.get("edge_margin", 0.05)))
@@ -96,8 +103,14 @@ class ObstacleDetectorNode(Node):
 
         self.declare_parameter("scan_topic", str(file_cfg.get("scan_topic", "/scan")))
         scan_topic = self.get_parameter("scan_topic").value
-        self.create_subscription(LaserScan, scan_topic, self.on_scan, 10)
-        self.get_logger().info(f"订阅雷达话题: {scan_topic}")
+        recording = self.declare_parameter("capture_file","").value
+        self.live_preview = self.declare_parameter("live_preview",False).value
+        if recording == "none":
+            recording = ""
+        self.scan_sub = None
+        if not recording:
+            self.scan_sub = self.create_subscription(LaserScan, scan_topic, self.on_scan, 10)
+            self.get_logger().info(f"订阅雷达话题: {scan_topic}")
         self.create_subscription(PoseStamped, "/goal_pose", self.on_goal_pose, 10)
 
         self.goal_node = self.get_parameter("default_goal_node").get_parameter_value().integer_value
@@ -105,10 +118,20 @@ class ObstacleDetectorNode(Node):
         self.last_summary_str = ""
         self.create_timer(1.0, self.on_print_timer)
 
-        self.get_logger().info(
-            "障碍物识别与路网规划节点已启动。可随时通过 "
-            "`ros2 param set /obstacle_detector lidar_yaw_deg <角度>` 实时微调对齐。"
-        )
+        self.create_timer(0.5, self.publish_locked)
+        self.get_logger().info("实时标定，禁止任务发车" if self.live_preview else
+                               f"启停区{self.zone}，开局使用 {self.required} 圈，整局只锁图一次")
+        if recording:
+            with open(recording) as f:
+                record = json.load(f)
+            validate_record(record,self.zone,self.required)
+            for frame in record["frames"]:
+                scan = LaserScan()
+                scan.header.stamp.sec,scan.header.stamp.nanosec = divmod(frame['ns'],1000000000)
+                scan.header.frame_id = "laser_link"
+                scan.angle_min,scan.angle_increment = frame["start"],frame["step"]
+                scan.ranges = frame["ranges"]
+                self.on_scan(scan)
 
     def _sync_params_to_core(self):
         self.core.edge_margin = self.get_parameter("edge_margin").value
@@ -127,6 +150,15 @@ class ObstacleDetectorNode(Node):
         self.get_logger().info(f"收到 RViz 目标点 ({gx:.2f}, {gy:.2f}) -> 匹配到最近路口 {best_nid}: {NODES[best_nid]['name']}")
 
     def on_scan(self, msg: LaserScan):
+        if self.snapshot is not None:
+            return
+        ns = msg.header.stamp.sec*1000000000 + msg.header.stamp.nanosec
+        if ns <= self.last_ns:
+            return
+        if not valid_frame(frame_of(msg)):
+            self.frame_count = 0
+            self.core.reset_hits()
+            return
         self._sync_params_to_core()
         lx = float(self.get_parameter("lidar_x").value)
         ly = float(self.get_parameter("lidar_y").value)
@@ -138,6 +170,12 @@ class ObstacleDetectorNode(Node):
             start_node = 9
 
         now_msg = self.get_clock().now().to_msg()
+
+        key = (lx,ly,lyaw_deg,msg.header.frame_id)
+        if key != self.pose_key or ns-self.last_ns > 500000000:
+            self.frame_count = 0
+            self.core.reset_hits()
+        self.pose_key, self.last_ns = key, ns
 
         # 1. 发布 map -> laser_link TF
         if self.get_parameter("publish_tf").value:
@@ -167,13 +205,38 @@ class ObstacleDetectorNode(Node):
 
         # 3. 多帧累积 + 聚类 + 中心补偿
         active_cells = self.core.update_grid(kept_pts)
+        self.frame_count += 1
+        if self.live_preview:
+            obstacles = self.core.cluster_obstacles(active_cells,lx,ly)
+            segments,_ = self.core.evaluate_network(obstacles)
+            self._publish_grid(now_msg)
+            self._publish_markers(obstacles,segments,{},kept_pts,excluded_pts,lx,ly,now_msg)
+            self._publish_path({},now_msg)
+            self.pub_obstacles.publish(String(data=json.dumps(dict(obstacles=obstacles,locked=False,
+                     lidar_pose=dict(x=lx,y=ly,yaw_deg=lyaw_deg)))))
+            return
+        if self.frame_count < self.required:
+            return
         obstacles = self.core.cluster_obstacles(active_cells, lx, ly)
 
         # 4. 评估 12 条路段与 9 个路口
         seg_status, node_status = self.core.evaluate_network(obstacles)
 
+        self.snapshot = (lx,ly,lyaw_deg,start_node,obstacles,seg_status,node_status,kept_pts,excluded_pts)
+        if self.scan_sub is not None:
+            self.destroy_subscription(self.scan_sub)
+        self.get_logger().info(f"LOCKED zone={self.zone} frames={self.frame_count} stamp={ns} obstacles={len(obstacles)}")
+        self.publish_locked()
+
+    def publish_locked(self):
+        if self.snapshot is None:
+            return
+        lx,ly,lyaw_deg,start_node,obstacles,seg_status,node_status,kept_pts,excluded_pts = self.snapshot
+        now_msg = self.get_clock().now().to_msg()
         net_msg = String()
-        net_msg.data = json.dumps({"segments": seg_status, "nodes": node_status}, ensure_ascii=False)
+        net_msg.data = json.dumps({"locked": True, "start_zone": self.zone, "stamp_ns": self.last_ns,
+                                   "frames": self.frame_count,"obstacles":obstacles,
+                                   "segments":seg_status, "nodes":node_status},ensure_ascii=False)
         self.pub_network.publish(net_msg)
 
         # 5. 计算从 start_node 到各主要工位及当前 goal_node 的路线
@@ -221,11 +284,11 @@ class ObstacleDetectorNode(Node):
             f"受影响路段: {', '.join(blocked_names) if blocked_names else '全部畅通'} | "
             f"规划路线(路口{start_node}->路口{self.goal_node}): {chain_str}"
         )
-        self.frame_count += 1
 
     def on_print_timer(self):
-        if self.last_summary_str:
+        if self.last_summary_str and self.last_summary_str != getattr(self,"reported",None):
             self.get_logger().info(self.last_summary_str)
+            self.reported = self.last_summary_str
 
     def _publish_path(self, route: Dict, stamp):
         path = Path()

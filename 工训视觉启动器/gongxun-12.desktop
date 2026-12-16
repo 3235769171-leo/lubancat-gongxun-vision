@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=12 自动拍照采集
+Comment=HBVCAM 自动定时拍照保存原图到 ~/ring_photos/时间戳
+Exec=/home/cat/ring_tools/recognition/.venv/bin/python -u /home/cat/ring_tools/auto_capture.py
+Path=/home/cat/ring_tools
+Terminal=false
+StartupNotify=false
+Icon=camera-photo
+Categories=Utility;Development;

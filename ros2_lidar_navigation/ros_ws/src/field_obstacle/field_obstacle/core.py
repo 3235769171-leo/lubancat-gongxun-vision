@@ -100,6 +100,8 @@ class FieldObstacleCore:
         # 车辆通行参数（默认车宽 0.26m，安全余量 0.04m -> 需至少 0.30m 空隙）
         self.vehicle_width = float(cfg.get("vehicle_width", 0.26))
         self.clearance_margin = float(cfg.get("clearance_margin", 0.04))
+        self.vehicle_length = float(cfg.get("vehicle_length", 0.30))
+        self.obstacles = ()
 
         # 雷达屏蔽角度列表 [(deg_min, deg_max), ...] 和忽略矩形 [(x0, y0, x1, y1), ...]
         self.blind_angle_deg: List[Tuple[float, float]] = cfg.get("blind_angle_deg", [])
@@ -351,7 +353,8 @@ class FieldObstacleCore:
         - "offset": 有障碍但最大连续空隙 >= 车宽 + 安全余量，可横向偏移通过
         - "blocked": 最大连续空隙 < 车宽 + 安全余量，路段/路口堵死
         """
-        req_width = self.vehicle_width + self.clearance_margin
+        self.obstacles = tuple(dict(o) for o in obstacles)
+        req_width = max(self.vehicle_length, self.vehicle_width + self.clearance_margin)
 
         segment_status: Dict[str, Dict] = {}
         for seg in SEGMENTS:
@@ -452,6 +455,43 @@ class FieldObstacleCore:
 
         return segment_status, node_status
 
+    def path_clear(self, points):
+        """Check the entire centreline against expanded boxes, including both connectors."""
+        pad = max(self.vehicle_length, self.vehicle_width + self.clearance_margin) / 2 - 1e-8
+        if not points or any(not (pad <= x <= self.field_w-pad and pad <= y <= self.field_h-pad)
+                             for x,y in points):
+            return False
+        for box in (*NO_DRIVE_ZONES, *self.obstacles):
+            xmin,xmax = box["x_min"]-pad, box["x_max"]+pad
+            ymin,ymax = box["y_min"]-pad, box["y_max"]+pad
+            for (x,y),(a,b) in zip(points, points[1:] or points):
+                lo,hi = 0.,1.
+                for p,d,l,r in ((x,a-x,xmin,xmax),(y,b-y,ymin,ymax)):
+                    if abs(d)<1e-12:
+                        if p<l or p>r:
+                            lo,hi = 1.,0.
+                            break
+                    else:
+                        u,v = (l-p)/d,(r-p)/d
+                        lo,hi = max(lo,min(u,v)),min(hi,max(u,v))
+                if lo <= hi:
+                    return False
+        return True
+
+    @staticmethod
+    def edge_points(u,v,st,nodes):
+        a,b = [(nodes[n]["x"],nodes[n]["y"]) for n in (u,v)]
+        if st["status"] == "offset":
+            cross = st["pass_coord"]
+        else:
+            cross = NODES[u]["y" if st["axis"]=="x" else "x"]
+        lane = [(x,cross) if st["axis"]=="x" else (cross,y) for x,y in (a,b)]
+        path = [a]
+        for p in (*lane,b):
+            if p != path[-1]:
+                path.append(p)
+        return path
+
     def plan_route(
         self,
         start_node: int,
@@ -467,10 +507,13 @@ class FieldObstacleCore:
         adj: Dict[int, List[Tuple[int, float, Dict]]] = {nid: [] for nid in NODES}
         for seg in SEGMENTS:
             st = segment_status[seg["id"]]
-            if st["status"] == "blocked":
-                continue
             u, v = seg["u"], seg["v"]
-            base_len = math.hypot(NODES[u]["x"] - NODES[v]["x"], NODES[u]["y"] - NODES[v]["y"])
+            if "blocked" in (st["status"], node_status[u]["status"], node_status[v]["status"]):
+                continue
+            edge = self.edge_points(u,v,st,node_status)
+            if not self.path_clear(edge):
+                continue
+            base_len = sum(math.dist(a,b) for a,b in zip(edge,edge[1:]))
             penalty = 0.4 if st["status"] == "offset" else 0.0
             adj[u].append((v, base_len + penalty, st))
             adj[v].append((u, base_len + penalty, st))
@@ -486,16 +529,14 @@ class FieldObstacleCore:
             if d > dist.get(u, 1e9):
                 continue
             for v, w, seg_info in adj[u]:
-                # 若中间路口完全被堵死（且不是终点），跳过
-                if v != goal_node and node_status[v]["status"] == "blocked":
-                    continue
                 nd = d + w
                 if nd < dist.get(v, 1e9):
                     dist[v] = nd
                     prev[v] = (u, seg_info)
                     heapq.heappush(pq, (nd, v))
 
-        if goal_node not in dist:
+        if (goal_node not in dist or node_status[start_node]["status"] == "blocked"
+                or not self.path_clear([(node_status[start_node]["x"],node_status[start_node]["y"])])):
             return {
                 "reachable": False,
                 "start_node": start_node,
@@ -517,23 +558,10 @@ class FieldObstacleCore:
         chain.reverse()
         edges.reverse()
 
-        waypoints: List[Tuple[float, float]] = []
-        for idx, nid in enumerate(chain):
-            nd_st = node_status[nid]
-            waypoints.append((nd_st["x"], nd_st["y"]))
-            if idx < len(edges):
-                seg_st = edges[idx]
-                if seg_st["status"] == "offset":
-                    u_nd = NODES[chain[idx]]
-                    v_nd = NODES[chain[idx + 1]]
-                    if seg_st["axis"] == "x":
-                        wp1 = (u_nd["x"], seg_st["pass_coord"])
-                        wp2 = (v_nd["x"], seg_st["pass_coord"])
-                    else:
-                        wp1 = (seg_st["pass_coord"], u_nd["y"])
-                        wp2 = (seg_st["pass_coord"], v_nd["y"])
-                    waypoints.append(wp1)
-                    waypoints.append(wp2)
+        start = node_status[start_node]
+        waypoints = [(start["x"],start["y"])]
+        for a,b,edge in zip(chain,chain[1:],edges):
+            waypoints.extend(self.edge_points(a,b,edge,node_status)[1:])
 
         return {
             "reachable": True,

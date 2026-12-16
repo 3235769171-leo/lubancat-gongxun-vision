@@ -12,23 +12,45 @@ from .core import NODES
 
 RETURN_KEY = "返回启停区"
 
-# 停靠点为占位值：车中心坐标 (m) 与车头朝向 (度)，按实际机械臂位置修改
+# CAL16 坐标 (x_mm / 1000, 2.4 - y_mm / 1000)
 DEFAULT_STATIONS: Dict[str, Dict] = {
-    "二维码板": {"node": 6, "x": 2.15, "y": 1.20, "yaw_deg": 180.0},
-    "原料区": {"node": 8, "x": 1.20, "y": 2.15, "yaw_deg": 180.0},
-    "粗加工区": {"node": 2, "x": 1.20, "y": 0.40, "yaw_deg": 180.0},
-    "暂存区": {"node": 4, "x": 0.40, "y": 1.20, "yaw_deg": 180.0},
+    "二维码板": {"node": 6, "x": 2.10, "y": 1.20, "yaw_deg": -90.0, "face_start": True},
+    "原料区": {"node": 8, "x": 1.20, "y": 2.02, "yaw_deg": 180.0},
+    "粗加工区": {"node": 2, "x": 1.20, "y": 0.35, "yaw_deg": 0.0},
+    "暂存区": {"node": 4, "x": 0.35, "y": 1.20, "yaw_deg": -90.0},
 }
 
 DEFAULT_START_ZONES: Dict[int, Dict] = {
-    1: {"node": 9, "x": 2.25, "y": 2.25, "yaw_deg": 180.0},
-    2: {"node": 3, "x": 2.25, "y": 0.35, "yaw_deg": 180.0},
+    1: {"node": 9, "x": 2.25, "y": 2.25, "yaw_deg": -90.0},
+    2: {"node": 3, "x": 2.25, "y": 0.15, "yaw_deg": 90.0},
+}
+
+# 路口用于判断通断。中间航点保留固件的直行段，以及距粗加工站 5 cm 的接近点。
+CAL16 = {
+    (9,6): ([9,6], [(2.10,2.10)]), (3,6): ([3,6], [(2.10,.30)]),
+    (6,8): ([6,5,8], [(1.20,1.20)]),
+    (8,2): ([8,5,2], [(1.20,.40)]),
+    (2,4): ([2,1,4], [(.35,.35)]),
+    (4,8): ([4,5,8], [(1.20,1.20)]),
+    (4,9): ([4,5,6,9], [(2.10,1.20),(2.10,2.10)]),
+    (4,3): ([4,5,6,3], [(2.10,1.20),(2.10,.30)]),
 }
 
 DEFAULT_SEQUENCE: List[str] = [
     "二维码板", "原料区", "粗加工区", "暂存区",
     "原料区", "粗加工区", "暂存区", RETURN_KEY,
 ]
+
+
+def opening_pose(cfg, zone):
+    """Rotate the zone 1 sensor offset with the vehicle for the other start."""
+    starts = MissionPlanner(cfg).start_zones
+    a,b = starts[1],starts[int(zone)]
+    dx = float(cfg.get("lidar_x",2.25))-a["x"]
+    dy = float(cfg.get("lidar_y",2.25))-a["y"]
+    deg = b["yaw_deg"]-a["yaw_deg"]
+    s,c = math.sin(math.radians(deg)),math.cos(math.radians(deg))
+    return (b["x"]+c*dx-s*dy, b["y"]+s*dx+c*dy, float(cfg.get("lidar_yaw_deg",-86.))+deg)
 
 
 def _dedupe(points: List[Tuple[float, float]], tol: float = 0.03) -> List[Tuple[float, float]]:
@@ -72,7 +94,10 @@ class MissionPlanner:
     def target_of(self, name: str, start_zone: int) -> Dict:
         if name == RETURN_KEY:
             return self.start_zones[int(start_zone)]
-        return self.stations[name]
+        st = self.stations[name]
+        if st.get("face_start"):
+            return dict(st, yaw_deg=self.start_zones[int(start_zone)]["yaw_deg"])
+        return st
 
     def plan_leg(
         self,
@@ -86,25 +111,51 @@ class MissionPlanner:
         leg_index: int = 0,
     ) -> Dict:
         tgt = self.target_of(target_name, start_zone)
-        rt = core.plan_route(from_node, int(tgt["node"]), seg_status, node_status)
+        goal = int(tgt["node"])
+        end = (float(tgt["x"]), float(tgt["y"]))
+        template = CAL16.get((from_node, goal))
+        route = None
+        if template:
+            chain, via = template
+            wps = _dedupe([tuple(from_xy), *via, end])
+            if (all(node_status[n]["status"] == "clear" for n in chain)
+                    and all(seg_status[f"S{min(a,b)}{max(a,b)}"]["status"] == "clear"
+                            for a,b in zip(chain,chain[1:])) and core.path_clear(wps)):
+                route = (list(chain), wps, "CAL16")
+        if route is None:
+            rt = core.plan_route(from_node, goal, seg_status, node_status)
+            if rt["reachable"]:
+                # Eliminate collinear junction overshoot at the two dock connectors.
+                # Never cut a corner. Always recheck the resulting swept segments.
+                wps = []
+                approach = (end[0], round(end[1]+.05,4)) if goal==2 else end
+                for pt in _dedupe([tuple(from_xy), *rt["waypoints"], approach], tol=1e-6):
+                    while len(wps)>=2 and any(wps[-2][k]==wps[-1][k]==pt[k] for k in (0,1)):
+                        wps.pop()
+                    if not wps or wps[-1]!=pt:
+                        wps.append(pt)
+                if goal==2:
+                    wps.append(end)
+                if core.path_clear(wps):
+                    route = (rt["node_chain"], wps, "detour")
         leg = {
             "index": leg_index,
             "target": target_name,
             "from_node": from_node,
             "to_node": int(tgt["node"]),
             "yaw_deg": float(tgt["yaw_deg"]),
-            "reachable": rt["reachable"],
-            "node_chain": rt["node_chain"],
+            "reachable": route is not None,
+            "node_chain": route[0] if route else [],
+            "mode": route[2] if route else "blocked",
             "waypoints": [],
             "length": None,
             "warning": "",
         }
-        if not rt["reachable"]:
-            leg["warning"] = "路口%d 到 路口%d 没有可走的路" % (from_node, int(tgt["node"]))
+        if route is None:
+            leg["warning"] = "路口%d 到 %d 无可用通道或停靠空间" % (from_node, goal)
             return leg
 
-        wps = [tuple(from_xy)] + [tuple(p) for p in rt["waypoints"]] + [(float(tgt["x"]), float(tgt["y"]))]
-        wps = _dedupe(wps)
+        wps = route[1]
         leg["waypoints"] = [list(p) for p in wps]
         leg["length"] = round(_polyline_len(wps), 3)
         if node_status[int(tgt["node"])]["status"] != "clear":

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from binascii import crc_hqx
 import math
 from numbers import Integral
 import struct
@@ -130,6 +131,8 @@ class TurntableSerialLink:
         self.last_sent_qr_text: Optional[str] = None
         # 任务码只驻留内存：有效新帧整体替换，模式切换/串口重连均保留。
         self.last_task_code: Optional[TaskCode] = None
+        self.route_request = None
+        self.last_route_request = None
         self.received_task_count = 0
         self.invalid_task_count = 0
         self.last_task_error = ""
@@ -163,6 +166,7 @@ class TurntableSerialLink:
         # 半帧不能跨越物理断线继续解析，否则重连后的第一个字节可能与
         # 旧连接残留数据错误拼成一条命令。
         self._receive_buffer.clear()
+        self.route_request = None
         self._next_reconnect_s = self._clock() + self.reconnect_interval_s
         self.last_error = message
         # 失败后最多每个重连周期打印一次，不会按摄像头帧率刷屏。
@@ -215,8 +219,22 @@ class TurntableSerialLink:
             if len(self._receive_buffer) < 2:
                 break
 
-            # 2. 任务码是18字节，其余模式命令是3字节，分别处理。
+            # 2. 比赛路线请求 10 字节，任务码 18 字节，视觉命令 3 字节。
             function_code = self._receive_buffer[1]
+            if function_code == 0x31:
+                if len(self._receive_buffer) < 10:
+                    break
+                packet = self._receive_buffer[:10]
+                # The nonce can itself contain AA 01 BB or other vision commands.
+                # A rejected route frame must never wake the camera.
+                del self._receive_buffer[:10]
+                if (packet[-1] != self.RX_TAIL or packet[2] not in (1, 2) or
+                        crc_hqx(packet[1:7], 0xffff) != int.from_bytes(packet[7:9], "little")):
+                    continue
+                request = struct.unpack_from("<BI", packet, 2)
+                if request != self.last_route_request:
+                    self.route_request = request
+                continue
             if function_code == self.RX_TASK_FUNCTION:
                 if len(self._receive_buffer) < self.TASK_CODE_FRAME_SIZE:
                     break
@@ -415,6 +433,13 @@ class TurntableSerialLink:
             cls.TX_TAIL,
         ))
 
+    def send_route(self, frames):
+        for frame in frames:
+            if not self._write_frame(frame):
+                return False
+            time.sleep(.004)
+        return True
+
     def _write_frame(self, frame):
         """完整写入才算成功；短写或异常断开串口，供下一次调用重连。"""
         if not self._ensure_connected():
@@ -580,3 +605,4 @@ class TurntableSerialLink:
                 pass
         self._port = None
         self._receive_buffer.clear()
+        self.route_request = None
