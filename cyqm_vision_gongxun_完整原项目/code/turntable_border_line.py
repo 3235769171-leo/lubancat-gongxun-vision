@@ -36,13 +36,14 @@ class TurntableBorderLineDetector:
     def __init__(
         self,
         *,
-        bh_thresh: int = 18,
+        bh_thresh: int = 13,
         s_max: int = 105,
-        max_angle_deg: float = 45.0,
-        min_support_px: float = 140.0,
-        min_visible_continuity: float = 0.65,
-        max_unmasked_gap_px: int = 75,
-        min_line_contrast: float = 11.0,
+        max_angle_deg: float = 22.0,
+        min_support_px: float = 120.0,
+        min_visible_continuity: float = 0.58,
+        max_unmasked_gap_px: int = 90,
+        min_line_contrast: float = 6.5,
+        min_both_flank_contrast: float = 2.5,
         ema_alpha: float = 0.60,
     ):
         self.bh_thresh = int(bh_thresh)
@@ -52,10 +53,11 @@ class TurntableBorderLineDetector:
         self.min_visible_continuity = float(min_visible_continuity)
         self.max_unmasked_gap_px = int(max_unmasked_gap_px)
         self.min_line_contrast = float(min_line_contrast)
+        self.min_both_flank_contrast = float(min_both_flank_contrast)
         self.ema_alpha = float(ema_alpha)
 
         self._clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
-        self._bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 19))
+        self._bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 13))
         self._bridge_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1))
         self._q_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         self._q_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
@@ -263,18 +265,22 @@ class TurntableBorderLineDetector:
             ):
                 continue
 
-            # 校验原图灰度在黑线中心 vs 上下 ±9px 两侧的真实局部对比度，过滤浅木纹与反光条纹
+            # 校验原图灰度在黑线中心 vs 上下 ±7px 两侧的真实局部对比度：
+            # 真细黑线必须【同时比上方和下方都暗】（剔除电缆阴影/转盘边缘/桌边单侧阶跃阴影！）
             sample_cols = uniq_cols[::2]
-            sy_c = np.clip(np.round(ly0 + (sample_cols - lx0) * slope).astype(np.int32), 10, rh - 11)
+            sy_c = np.clip(np.round(ly0 + (sample_cols - lx0) * slope).astype(np.int32), 8, rh - 9)
             center_vals = np.minimum(
                 raw_gray[sy_c, sample_cols],
                 np.minimum(raw_gray[sy_c - 1, sample_cols], raw_gray[sy_c + 1, sample_cols]),
             ).astype(np.float32)
-            above_vals = raw_gray[sy_c - 9, sample_cols].astype(np.float32)
-            below_vals = raw_gray[sy_c + 9, sample_cols].astype(np.float32)
+            above_vals = raw_gray[sy_c - 7, sample_cols].astype(np.float32)
+            below_vals = raw_gray[sy_c + 7, sample_cols].astype(np.float32)
+            diff_above = above_vals - center_vals
+            diff_below = below_vals - center_vals
             flank_vals = 0.5 * (above_vals + below_vals)
             contrast = float(np.median(flank_vals - center_vals))
-            if contrast < self.min_line_contrast:
+            both_contrast = float(np.median(np.minimum(diff_above, diff_below)))
+            if contrast < self.min_line_contrast or both_contrast < self.min_both_flank_contrast:
                 continue
 
             cy = ly0 + (ref_mid - lx0) * slope + y0
@@ -283,8 +289,13 @@ class TurntableBorderLineDetector:
             p2y = int(round(ly0 + (uniq_cols[-1] - lx0) * slope + y0))
             span_px = float(max(1, p2x - p1x)) / cos_fit
 
+            # 过滤仅出现在左侧线束/鲁班猫区域的短伪线段（真赛场边线必然延伸到右半幅）
+            if p2x < int(round(w * 0.52)):
+                continue
+
             dup = False
-            score = support_px * vis_continuity * min(2.0, contrast / 15.0)
+            bridge_bonus = 2.5 if span_px >= 650.0 else 1.0
+            score = support_px * vis_continuity * min(2.0, contrast / 12.0) * bridge_bonus
             for prev in valid_candidates:
                 if abs(cy - prev["cy"]) < 24.0:
                     if score > prev["score"]:
