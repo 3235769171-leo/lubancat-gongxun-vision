@@ -19,20 +19,22 @@ DEFAULT_MATERIAL_YOLO_MODEL = (
     Path(__file__).resolve().parent / "models" / "material_yolo11n_512x320.rknn"
 )
 INPUT_SIZE = (512, 320)  # (width, height)
-YOLO_CLASS_NAMES = ("red", "yellow", "blue", "black")
-# YOLO data.yaml 类别顺序 (0..3) -> 串口/COLOR_NAMES 编号 (1..6)。
-# 注意：协议中 4=green, 5=black, 6=light_blue。
+YOLO_CLASS_NAMES = ("red", "yellow", "blue", "black", "green")
+# YOLO data.yaml 类别顺序 (0..4) -> 串口/COLOR_NAMES 编号 (1..6)。
+# 注意：协议中 1=red, 2=yellow, 3=blue, 4=green, 5=black, 6=light_blue。
 YOLO_TO_SERIAL_COLOR_ID = {
     0: 1,  # red
     1: 2,  # yellow
     2: 3,  # blue
     3: 5,  # black
+    4: 4,  # green
 }
 DRAW_COLORS_BGR = {
     0: (0, 0, 255),
     1: (0, 230, 255),
     2: (255, 130, 0),
     3: (220, 220, 220),
+    4: (60, 220, 60),
 }
 DEFAULT_CONFIDENCE = 0.35
 DEFAULT_IOU = 0.45
