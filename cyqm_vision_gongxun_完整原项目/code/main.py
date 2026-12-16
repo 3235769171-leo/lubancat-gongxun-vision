@@ -458,13 +458,13 @@ def process_material_pickup(frame, timestamp):
 
 
 def process_material_align(frame, raw_frame=None):
-    """物料框中心 + 转盘赛场黑边线水平度对位模式：用 CC 07 X Y ANG DD 上报。"""
+    """转盘物料框中心对位模式（纯陀螺仪保向，不再检测转盘黑边线）：用 CC 07 X Y 999.0 DD 上报。"""
     global material_align_smooth, pending_material_align_request, last_material_yolo_ms
 
     height, width = frame.shape[:2]
-    line_src = raw_frame if raw_frame is not None else frame
-    line_res = turntable_line_detector.detect(line_src)
-    line_ang = line_res.angle_deg if line_res.detected else INVALID_LINE_ANGLE
+    del raw_frame
+    line_res = None
+    line_ang = INVALID_LINE_ANGLE
 
     detections, yolo_ms = material_yolo_detector.detect(frame)
     last_material_yolo_ms = yolo_ms
@@ -481,11 +481,7 @@ def process_material_align(frame, raw_frame=None):
     if target is None:
         material_align_smooth = None
         draw_material_yolo_detections(frame, detections)
-        draw_material_align_overlay(frame, None, line_res=line_res)
-        if should_send and line_res.detected:
-            if serial_link.send_material_alignment((0, 0), line_ang):
-                if material_align_report_mode == TurntableReportMode.ON_REQUEST:
-                    pending_material_align_request = False
+        draw_material_align_overlay(frame, None, line_res=None)
         return None
 
     top = MaterialCenter(
