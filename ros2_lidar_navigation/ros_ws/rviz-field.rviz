@@ -116,18 +116,18 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz_default_plugins/Path
-      Color: 25; 255; 255
-      Enabled: false
+      Color: 0; 255; 255
+      Enabled: true
       Head Diameter: 0.07999999821186066
       Head Length: 0.05999999865889549
       Length: 0.30000001192092896
       Line Style: Billboards
-      Line Width: 0.03999999910593033
+      Line Width: 0.055
       Name: 规划路线
       Offset:
         X: 0
         Y: 0
-        Z: 0.019999999552965164
+        Z: 0.045
       Pose Color: 255; 85; 255
       Pose Style: None
       Radius: 0.029999999329447746
@@ -140,7 +140,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /plan
-      Value: false
+      Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: 工位停靠点

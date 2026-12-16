@@ -13,7 +13,7 @@ grid_res: 0.03
 lidar_x: 2.25
 lidar_y: 2.25
 lidar_z: 0.10
-lidar_yaw_deg: 176.8
+lidar_yaw_deg: -86.0
 publish_tf: true
 
 # 出发路口与默认目标路口：
