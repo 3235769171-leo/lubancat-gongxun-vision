@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 import os
@@ -83,6 +84,7 @@ class HorizontalLineLevelDetector:
         min_continuity: float = 0.65,
         max_empty_gap_px: float = 90.0,
         ema_alpha: float = 0.60,
+        detect_scale: float = 0.5,
     ):
         self.bh_thresh = int(bh_thresh)
         self.s_max = int(s_max)
@@ -91,10 +93,13 @@ class HorizontalLineLevelDetector:
         self.min_continuity = float(min_continuity)
         self.max_empty_gap_px = float(max_empty_gap_px)
         self.ema_alpha = float(ema_alpha)
+        self.detect_scale = max(0.25, min(1.0, float(detect_scale)))
 
         self._clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-        self._bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 19))
-        self._bridge_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1))
+        bh_h = max(5, int(round(19 * self.detect_scale)) | 1)
+        br_w = max(3, int(round(9 * self.detect_scale)) | 1)
+        self._bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, bh_h))
+        self._bridge_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (br_w, 1))
         self._smooth_y: float | None = None
         self._smooth_ang: float | None = None
 
@@ -109,14 +114,27 @@ class HorizontalLineLevelDetector:
         x1 = int(round(w * 0.95))
         y1 = int(round(h * 0.92))
         roi_bgr = frame_bgr[y0:y1, x0:x1]
-        roi_w = x1 - x0
+        s = self.detect_scale
+        if s < 0.999:
+            roi_proc = cv2.resize(
+                roi_bgr,
+                (max(32, int(round((x1 - x0) * s))), max(32, int(round((y1 - y0) * s)))),
+                interpolation=cv2.INTER_AREA,
+            )
+            inv_s = (x1 - x0) / float(roi_proc.shape[1])
+            inv_sy = (y1 - y0) / float(roi_proc.shape[0])
+        else:
+            roi_proc = roi_bgr
+            inv_s = 1.0
+            inv_sy = 1.0
+        roi_w = roi_proc.shape[1]
 
-        gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+        gray = cv2.cvtColor(roi_proc, cv2.COLOR_BGR2GRAY)
         gray = self._clahe.apply(gray)
         gray = cv2.GaussianBlur(gray, (3, 3), 0)
         blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._bh_kernel)
 
-        sat = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)[:, :, 1]
+        sat = cv2.cvtColor(roi_proc, cv2.COLOR_BGR2HSV)[:, :, 1]
         mask = np.zeros_like(gray)
         mask[(blackhat >= self.bh_thresh) & (sat <= self.s_max)] = 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._bridge_kernel)
@@ -125,12 +143,16 @@ class HorizontalLineLevelDetector:
             mask,
             rho=1.0,
             theta=math.pi / 180.0,
-            threshold=80,
-            minLineLength=150,
-            maxLineGap=12,
+            threshold=max(20, int(round(80 * s))),
+            minLineLength=max(30, int(round(150 * s))),
+            maxLineGap=max(4, int(round(12 * s))),
         )
 
         ref_mid = roi_w * 0.5
+        min_seg_len = 60.0 * s
+        intercept_tol = 18.0 * s
+        min_span_s = self.min_span_px * s
+        max_gap_s = self.max_empty_gap_px * s
         segments: list[tuple[float, float, float, float, float, float, float]] = []
         if raw_lines is not None:
             for item in raw_lines.reshape(-1, 4):
@@ -138,7 +160,7 @@ class HorizontalLineLevelDetector:
                 dx = sx2 - sx1
                 dy = sy2 - sy1
                 seg_len = math.hypot(dx, dy)
-                if seg_len < 60.0:
+                if seg_len < min_seg_len:
                     continue
                 if dx < 0.0:
                     sx1, sy1, sx2, sy2 = sx2, sy2, sx1, sy1
@@ -150,13 +172,13 @@ class HorizontalLineLevelDetector:
                 intercept = sy1 + (ref_mid - sx1) * slope
                 segments.append((sx1, sy1, sx2, sy2, ang, intercept, seg_len))
 
-        segments.sort(key=lambda s: s[6], reverse=True)
+        segments.sort(key=lambda seg: seg[6], reverse=True)
         clusters: list[dict] = []
         for seg in segments:
             _, _, _, _, ang, intercept, seg_len = seg
             matched = None
             for cl in clusters:
-                if abs(ang - cl["ang"]) <= 4.5 and abs(intercept - cl["intercept"]) <= 18.0:
+                if abs(ang - cl["ang"]) <= 4.5 and abs(intercept - cl["intercept"]) <= intercept_tol:
                     matched = cl
                     break
             if matched is None:
@@ -174,25 +196,27 @@ class HorizontalLineLevelDetector:
         ys_f = ys_all.astype(np.float32)
 
         valid_candidates: list[dict] = []
+        min_pts = max(35, int(round(100 * s)))
         for cl in clusters:
             segs = cl["segs"]
-            min_s = min(min(s[0], s[2]) for s in segs)
-            max_s = max(max(s[0], s[2]) for s in segs)
+            min_s = min(min(sg[0], sg[2]) for sg in segs)
+            max_s = max(max(sg[0], sg[2]) for sg in segs)
             cos0 = max(0.4, abs(math.cos(math.radians(cl["ang"]))))
-            if ((max_s - min_s) / cos0) < self.min_span_px or xs_f.size < 80:
+            if ((max_s - min_s) / cos0) < min_span_s or xs_f.size < max(30, int(round(80 * s))):
                 continue
 
             slope0 = math.tan(math.radians(cl["ang"]))
             pred_y = cl["intercept"] + (xs_f - ref_mid) * slope0
-            band_half_y = 6.0 / cos0
+            band_half_y = max(3.0, 6.0 * s) / cos0
+            margin_x = 20.0 * s
             band = (
                 (np.abs(ys_f - pred_y) <= band_half_y)
-                & (xs_f >= min_s - 20.0)
-                & (xs_f <= max_s + 20.0)
+                & (xs_f >= min_s - margin_x)
+                & (xs_f <= max_s + margin_x)
             )
             bx = xs_f[band]
             by = ys_f[band]
-            if bx.size < 100:
+            if bx.size < min_pts:
                 continue
 
             pts = np.column_stack((bx, by)).reshape(-1, 1, 2)
@@ -200,7 +224,7 @@ class HorizontalLineLevelDetector:
             vx, vy, lx0, ly0 = float(vx), float(vy), float(lx0), float(ly0)
             if vx < 0.0:
                 vx, vy = -vx, -vy
-            angle_deg = math.degrees(math.atan2(vy, vx))
+            angle_deg = math.degrees(math.atan2(vy * inv_sy, vx * inv_s))
             if abs(angle_deg) > self.max_angle_deg:
                 continue
 
@@ -212,24 +236,25 @@ class HorizontalLineLevelDetector:
             continuity = float(uniq_cols.size) / max(1.0, x_span)
             max_gap = float(np.max(np.diff(uniq_cols))) if uniq_cols.size >= 2 else x_span
             if (
-                true_span < self.min_span_px
+                true_span < min_span_s
                 or continuity < self.min_continuity
-                or max_gap > self.max_empty_gap_px
+                or max_gap > max_gap_s
             ):
                 continue
 
-            cy = ly0 + (ref_mid - lx0) * slope + y0
-            p1x = int(uniq_cols[0] + x0)
-            p2x = int(uniq_cols[-1] + x0)
-            p1y = int(round(ly0 + (uniq_cols[0] - lx0) * slope + y0))
-            p2y = int(round(ly0 + (uniq_cols[-1] - lx0) * slope + y0))
+            cy = (ly0 + (ref_mid - lx0) * slope) * inv_sy + y0
+            p1x = int(round(uniq_cols[0] * inv_s + x0))
+            p2x = int(round(uniq_cols[-1] * inv_s + x0))
+            p1y = int(round((ly0 + (uniq_cols[0] - lx0) * slope) * inv_sy + y0))
+            p2y = int(round((ly0 + (uniq_cols[-1] - lx0) * slope) * inv_sy + y0))
 
+            true_span_full = true_span * inv_s
             dup = False
             for prev in valid_candidates:
                 if abs(cy - prev["cy"]) < 24.0:
-                    if true_span * continuity > prev["span"] * prev["continuity"]:
+                    if true_span_full * continuity > prev["span"] * prev["continuity"]:
                         prev.update({
-                            "cy": cy, "ang": angle_deg, "span": true_span,
+                            "cy": cy, "ang": angle_deg, "span": true_span_full,
                             "continuity": continuity, "endpoints": ((p1x, p1y), (p2x, p2y)),
                         })
                     dup = True
@@ -238,7 +263,7 @@ class HorizontalLineLevelDetector:
                 valid_candidates.append({
                     "cy": cy,
                     "ang": angle_deg,
-                    "span": true_span,
+                    "span": true_span_full,
                     "continuity": continuity,
                     "endpoints": ((p1x, p1y), (p2x, p2y)),
                 })
@@ -581,13 +606,14 @@ def main() -> int:
     serial_link = UnifiedSerialLink(args.serial_device, args.serial_baud)
     line_detector = HorizontalLineLevelDetector(bh_thresh=args.bh_thresh)
     ring_tracker = RingTargetTracker()
+    line_pool = ThreadPoolExecutor(max_workers=1)
     capture = None
     window_opened = False
 
     try:
         if runtime.load_rknn(str(args.model)) != 0:
             raise RuntimeError(f"加载 RKNN 模型失败：{args.model}")
-        if runtime.init_runtime() != 0:
+        if runtime.init_runtime(core_mask=RKNNLite.NPU_CORE_0_1_2) != 0:
             raise RuntimeError("初始化 RK3588 NPU 运行时失败")
 
         device = args.device or rr.select_camera()
@@ -646,8 +672,9 @@ def main() -> int:
                 time.sleep(0.02)
                 continue
 
-            line_res = line_detector.detect(frame)
+            line_fut = line_pool.submit(line_detector.detect, frame)
             detections = rr.recognize(runtime, frame, args.conf, args.iou, args.input_size)
+            line_res = line_fut.result()
             h, w = frame.shape[:2]
             ring_res = ring_tracker.update(detections, w, h)
 
@@ -709,6 +736,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     finally:
+        line_pool.shutdown(wait=False)
         if capture is not None:
             capture.release()
         if window_opened:
