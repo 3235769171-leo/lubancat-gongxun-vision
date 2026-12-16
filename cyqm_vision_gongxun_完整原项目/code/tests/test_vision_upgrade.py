@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import tempfile
 import io
 from pathlib import Path
 import random
@@ -19,9 +21,14 @@ if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
 from material_pickup_detector import (
+    build_default_material_pickup_config,
+    draw_material_pickup_detection,
+    MaterialPickupError,
+    save_material_pickup_config,
     MaterialPickupDetector,
     load_material_pickup_config,
 )
+from 物料抓取区域标定 import RegionSelector
 from turntable_serial import TurntableSerialLink
 from vision_io import (
     LatestFrameGrabber,
@@ -31,7 +38,6 @@ from vision_io import (
 from 颜色标定 import (
     build_default_color_config,
     estimate_hsv_bounds,
-    load_color_config,
 )
 
 
@@ -46,21 +52,111 @@ class MaterialUpgradeTests(unittest.TestCase):
         self.pickup_cfg = load_material_pickup_config(
             CODE_DIR / "config" / "material_pickup_detector.json"
         )
-        self.user_color_cfg = load_color_config(
-            CODE_DIR / "config" / "material_color_thresholds.json"
-        )
+        self.pickup_cfg["calibrated"] = True
+        # 固定测试坐标，不依赖操作者日后拖动的实际标定框。
+        self.pickup_cfg["regions"]["down"] = dict(x=579, y=269, width=319, height=246)
         self.default_color_cfg = build_default_color_config()
 
-    def _slot_center(self, slot_name: str) -> tuple[int, int]:
-        rect = self.pickup_cfg["regions"][slot_name]
+    def _down_center(self) -> tuple[int, int]:
+        rect = self.pickup_cfg["regions"]["down"]
         return (
             rect["x"] + rect["width"] // 2,
             rect["y"] + rect["height"] // 2,
         )
 
+    def test_loading_old_calibration_preserves_only_down(self):
+        old = copy.deepcopy(self.pickup_cfg)
+        old["format_version"] = 1
+        old["detection"]["maximum_material_count"] = 3
+        old["regions"].update(
+            workspace=dict(x=251, y=62, width=1007, height=469),
+            left=dict(x=325, y=79, width=249, height=153),
+            right=dict(x=893, y=75, width=265, height=168),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.json"
+            path.write_text(json.dumps(old), encoding="utf-8")
+            cfg = load_material_pickup_config(path)
+            save_material_pickup_config(path, cfg)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["regions"], {"down": dict(x=579,y=269,width=319,height=246)})
+            self.assertEqual(saved["detection"]["maximum_material_count"], 1)
+
+    def test_single_drag_save_redraw_and_undo(self):
+        selector = RegionSelector(build_default_material_pickup_config())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "down.json"
+            self.assertFalse(selector.save(path))
+            selector.mouse_callback(cv2.EVENT_LBUTTONDOWN, 880, 510, 0, None)
+            selector.mouse_callback(cv2.EVENT_LBUTTONUP, 580, 260, 0, None)
+            self.assertTrue(selector.save(path), selector.message)
+            first = load_material_pickup_config(path)
+            self.assertEqual(first["regions"], {"down": dict(x=580, y=260, width=300, height=250)})
+            selector = RegionSelector(first)
+            selector.mouse_callback(cv2.EVENT_LBUTTONDOWN, 500, 200, 0, None)
+            selector.mouse_callback(cv2.EVENT_LBUTTONUP, 800, 420, 0, None)
+            self.assertTrue(selector.save(path))
+            self.assertEqual(load_material_pickup_config(path)["regions"],
+                             {"down": dict(x=500, y=200, width=300, height=220)})
+            selector.undo()
+            self.assertTrue(selector.save(path))
+            self.assertEqual(load_material_pickup_config(path)["regions"], first["regions"])
+            selector.reset()
+            self.assertFalse(selector.save(path))
+            self.assertEqual(load_material_pickup_config(path)["regions"], first["regions"])
+
+    def test_missing_or_invalid_down_never_enables_pickup(self):
+        cfg = build_default_material_pickup_config()
+        res = MaterialPickupDetector(cfg, self.default_color_cfg).detect(np.full((720,1280,3), 165, np.uint8))
+        self.assertEqual(res.state, "UNCALIBRATED")
+        self.assertFalse(res.ready)
+        for invalid in [None, dict(x=1200, y=330, width=100, height=70),
+                        dict(x=500, y=250, width=8, height=100)]:
+            cfg = copy.deepcopy(self.pickup_cfg)
+            cfg["regions"]["down"] = invalid
+            with self.assertRaises(MaterialPickupError):
+                MaterialPickupDetector(cfg, self.default_color_cfg)
+
+    def test_only_down_is_visible_in_calibrator_and_detector(self):
+        frame = np.full((720,1280,3), 165, np.uint8)
+        detector = MaterialPickupDetector(self.pickup_cfg, self.default_color_cfg)
+        for view in (RegionSelector(self.pickup_cfg).draw(frame),
+                     draw_material_pickup_detection(frame.copy(), detector.detect(frame), self.pickup_cfg)):
+            self.assertTrue(np.any(view[269:515, 579:898] != 165))
+            # 状态栏以下，除 DOWN 及其线宽外不应出现其他标定框。
+            view[265:520, 575:903] = 165
+            self.assertFalse(np.any(view[110:] != 165))
+
+    def test_motion_outside_down_does_not_arm_or_report(self):
+        detector = MaterialPickupDetector(self.pickup_cfg, self.default_color_cfg)
+        for i in range(20):
+            frame = np.full((720,1280,3), 165, np.uint8)
+            for x,y in [(380 + min(i,8)*10,150), (1000,160), (470,375)]:
+                cv2.circle(frame, (x,y), 29, _hsv_pixel_to_bgr(0,210,200), -1)
+            if i >= 9:
+                cv2.circle(frame, self._down_center(), 31, _hsv_pixel_to_bgr(110,200,180), -1)
+            result = detector.detect(frame, timestamp=10.0 + i/30)
+            self.assertEqual(result.material_count, int(i >= 9))
+            self.assertFalse(result.motion_confirmed)
+            self.assertFalse(result.ready)
+
+    def test_ambiguous_or_partly_visible_material_must_not_trigger(self):
+        for targets in [((700,392), (814,392)), ((886,392),), ((595,392),), ((740,280),)]:
+            detector = MaterialPickupDetector(self.pickup_cfg, self.default_color_cfg)
+            for i in range(27):
+                frame = np.full((720,1280,3), 165, np.uint8)
+                centers = [(715 + i*9,392)] if i < 6 else targets
+                for center in centers:
+                    cv2.circle(frame, center, 31, _hsv_pixel_to_bgr(0,210,200), -1)
+                result = detector.detect(frame, timestamp=10.0 + i/30)
+                self.assertFalse(result.ready, targets)
+            self.assertTrue(result.motion_confirmed)
+            if len(targets) == 2:
+                self.assertEqual(result.state, "AMBIGUOUS")
+
     def test_lab_guard_rejects_bright_turntable_and_separates_blue_light_blue_black(self):
-        # 在正常黑色 V_HIGH<=120 且 blue/light_blue H=99..104 重叠的配置下：
-        cfg_colors = copy.deepcopy(self.user_color_cfg)
+        # 颜色样本采用固定测试阈值，不依赖现场重新采样后的 HSV 上限。
+        cfg_colors = copy.deepcopy(self.default_color_cfg)
         for item in cfg_colors["colors"]:
             if item["color_id"] == 5:
                 item["ranges"] = [{"lower": [0, 0, 0], "upper": [179, 130, 110]}]
@@ -72,19 +168,14 @@ class MaterialUpgradeTests(unittest.TestCase):
         self.assertFalse(res_blank.detected, res_blank.detail)
         self.assertEqual(res_blank.material_count, 0)
 
-        # 2. 在左/右/下分别画深蓝(3)、浅蓝(6)、纯黑(5)，其中深蓝特意取重叠色相 H=102?
-        #    深蓝取 H=108,S=210,V=180；浅蓝取 H=98,S=190,V=210；黑取 BGR=(35,35,35)
-        frame = np.full((720, 1280, 3), (165, 165, 165), dtype=np.uint8)
-        lx, ly = self._slot_center("left")
-        rx, ry = self._slot_center("right")
-        dx, dy = self._slot_center("down")
-        cv2.circle(frame, (lx, ly), 32, _hsv_pixel_to_bgr(109, 210, 185), -1)
-        cv2.circle(frame, (rx, ry), 32, _hsv_pixel_to_bgr(98, 190, 210), -1)
-        cv2.circle(frame, (dx, dy), 32, (35, 35, 35), -1)
-
-        res = detector.detect(frame, timestamp=2.0)
-        self.assertEqual(res.material_count, 3, res.regions)
-        self.assertEqual(res.slot_colors, (3, 6, 5))
+        for color_id, bgr in [(3, _hsv_pixel_to_bgr(109, 210, 185)),
+                              (6, _hsv_pixel_to_bgr(98, 190, 210)),
+                              (5, (35, 35, 35))]:
+            frame = blank.copy()
+            cv2.circle(frame, self._down_center(), 32, bgr, -1)
+            res = detector.detect(frame, timestamp=2.0 + color_id)
+            self.assertEqual(res.material_count, 1)
+            self.assertEqual(res.slot_colors, (0, 0, color_id))
 
     def test_cross_color_overlap_never_produces_duplicate_boxes_on_one_block(self):
         # 故意构造 blue(3) 与 light_blue(6) 完全重叠的极端阈值，验证像素消歧 + NMS 保证单框
@@ -97,7 +188,7 @@ class MaterialUpgradeTests(unittest.TestCase):
 
         detector = MaterialPickupDetector(self.pickup_cfg, overlap_color_cfg)
         frame = np.full((720, 1280, 3), (160, 160, 160), dtype=np.uint8)
-        lx, ly = self._slot_center("left")
+        lx, ly = self._down_center()
         # H=102 同时落在 [96..114] 与 [92..106] 中
         cv2.circle(frame, (lx, ly), 34, _hsv_pixel_to_bgr(102, 200, 200), -1)
         res = detector.detect(frame, timestamp=1.0)
@@ -105,17 +196,16 @@ class MaterialUpgradeTests(unittest.TestCase):
 
     def test_one_euro_suppresses_stationary_jitter_and_confirms_real_cycle(self):
         detector = MaterialPickupDetector(self.pickup_cfg, self.default_color_cfg)
-        lx, ly = self._slot_center("left")
-        rx, ry = self._slot_center("right")
-        dx, dy = self._slot_center("down")
+        dx, dy = self._down_center()
         rng = random.Random(42)
 
         def make_frame(ox: int = 0, oy: int = 0, jitter: int = 0) -> np.ndarray:
             img = np.full((720, 1280, 3), (165, 165, 165), dtype=np.uint8)
             jx = rng.randint(-jitter, jitter) if jitter else 0
             jy = rng.randint(-jitter, jitter) if jitter else 0
-            cv2.circle(img, (lx + ox + jx, ly + oy + jy), 30, _hsv_pixel_to_bgr(0, 210, 200), -1)
-            cv2.circle(img, (rx + ox - jx, ry + oy + jy), 30, _hsv_pixel_to_bgr(70, 200, 180), -1)
+            # 旧的左右框内即使有其它颜色也不能影响 DOWN 的停稳判定。
+            cv2.circle(img, (420 + ox, 160), 30, _hsv_pixel_to_bgr(0, 210, 200), -1)
+            cv2.circle(img, (1020, 160), 30, _hsv_pixel_to_bgr(70, 200, 180), -1)
             cv2.circle(img, (dx + ox + jx, dy + oy - jy), 30, (30, 30, 30), -1)
             return img
 
@@ -145,7 +235,9 @@ class MaterialUpgradeTests(unittest.TestCase):
                 ready_seen = True
                 break
         self.assertTrue(ready_seen, f"停稳后未达到 READY: last={r}")
-        self.assertEqual(r.slot_colors, (1, 4, 5))
+        self.assertEqual(r.slot_colors, (0, 0, 5))
+        self.assertEqual(TurntableSerialLink.encode_material_slots(*r.slot_colors),
+                         bytes.fromhex("CC 02 00 00 05 DD"))
 
     def test_lookahead_blocks_premature_ready_when_drifting_out_of_slot(self):
         cfg = copy.deepcopy(self.pickup_cfg)
@@ -154,10 +246,10 @@ class MaterialUpgradeTests(unittest.TestCase):
         cfg["motion"]["grab_lookahead_s"] = 0.20
         detector = MaterialPickupDetector(cfg, self.default_color_cfg)
 
-        left_rect = cfg["regions"]["left"]
-        # 靠近 left 右边界内部 6px（刚好满足 margin=5px），但向右以 32px/s 滑出（0.2s 外推 +6.4px 越界）
-        border_x = left_rect["x"] + left_rect["width"] - 7
-        cy = left_rect["y"] + left_rect["height"] // 2
+        down = cfg["regions"]["down"]
+        # 圆半径 28 px，接近右边界时中心仍在框内，外推轮廓会越界。
+        border_x = down["x"] + down["width"] - 28 - 7
+        cy = down["y"] + down["height"] // 2
 
         def frame_at(x_pos: float) -> np.ndarray:
             img = np.full((720, 1280, 3), (165, 165, 165), dtype=np.uint8)
@@ -178,7 +270,13 @@ class MaterialUpgradeTests(unittest.TestCase):
             x += 1.5
             t += 0.05
         self.assertFalse(r.ready, f"unexpected ready: speed={r.max_speed_px_s} detail={r.detail}")
-        self.assertIn("外推将滑出", r.detail)
+        self.assertEqual(r.state, "POSITIONING")
+        self.assertLessEqual(r.max_speed_px_s, 35.0)
+        self.assertGreater(r.max_speed_px_s, 10.0)
+        cfg["motion"]["grab_lookahead_s"] = 0.0
+        for i in range(6):
+            r = detector.detect(frame_at(x-1.5), timestamp=t + 0.05*i)
+        self.assertTrue(r.ready, r.detail)
 
     def test_estimate_hsv_bounds_guards_against_glare_and_black_explosion(self):
         # 黑色样本混入少量高饱和反光噪点时，V_HIGH 不应爆到 255

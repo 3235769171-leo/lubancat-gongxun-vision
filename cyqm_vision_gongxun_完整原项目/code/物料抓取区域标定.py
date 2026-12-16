@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""高位转盘物料活动区和左/右/下抓取区标定工具。
-
-运行示例：
+"""标定夹爪正下方唯一的物料抓取框 DOWN。
 
     python3 code/物料抓取区域标定.py
 
-按顺序用鼠标左键拖框：整个物料活动区、左抓取区、右抓取区、下抓取区。
-拖框期间画面冻结，松开鼠标后恢复实时画面。按 S 原子保存配置，U 撤销
-最后一区域，R 清空重来，Q 或 Esc 退出。
+在矫正后的画面上拖动一次即可新建或替换下框。拖动时画面冻结。
+S 保存，U 撤销，R 清空重画，Q 或 Esc 退出。
 """
 
 from __future__ import annotations
@@ -20,6 +17,7 @@ import cv2
 import numpy as np
 
 from camera_controls import apply_camera_controls
+from material_pickup_detector import draw_down_region
 from material_pickup_detector import build_default_material_pickup_config
 from material_pickup_detector import load_material_pickup_config
 from material_pickup_detector import MaterialPickupError
@@ -29,13 +27,6 @@ from material_pickup_detector import save_material_pickup_config
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CALIBRATION = SCRIPT_DIR / "config" / "realtek_rgb_camera.yaml"
 DEFAULT_CONFIG = SCRIPT_DIR / "config" / "material_pickup_detector.json"
-REGION_ORDER = ("workspace", "left", "right", "down")
-REGION_COLORS = {
-    "workspace": (180, 180, 180),
-    "left": (0, 220, 255),
-    "right": (255, 180, 0),
-    "down": (180, 0, 255),
-}
 
 
 class MaterialSlotCalibrationError(RuntimeError):
@@ -44,7 +35,7 @@ class MaterialSlotCalibrationError(RuntimeError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="框选高位转盘活动区和左/右/下三个抓取区"
+        description="框选夹爪正下方的物料抓取区 DOWN"
     )
     parser.add_argument("--device", default="/dev/video0")
     parser.add_argument("--fps", type=float, default=30.0)
@@ -112,27 +103,17 @@ class RegionSelector:
 
     def __init__(self, document: dict):
         self.document = copy.deepcopy(document)
-        self.rectangles: list[tuple[str, dict]] = []
-        if bool(document.get("calibrated")):
-            self.rectangles = [
-                (name, copy.deepcopy(document["regions"][name]))
-                for name in REGION_ORDER
-            ]
+        self.rectangle = copy.deepcopy(document["regions"]["down"])
+        self.history = []
         self.latest_frame = None
         self.frozen_frame = None
         self.drag_start = None
         self.drag_end = None
-        self.message = "Select four regions in order"
+        self.message = "Drag to replace DOWN" if self.rectangle else "Drag to select DOWN"
 
     @property
     def complete(self) -> bool:
-        return len(self.rectangles) == len(REGION_ORDER)
-
-    @property
-    def current_name(self) -> str | None:
-        if self.complete:
-            return None
-        return REGION_ORDER[len(self.rectangles)]
+        return self.rectangle is not None and self.drag_start is None
 
     @staticmethod
     def _rectangle(first, second):
@@ -149,7 +130,7 @@ class RegionSelector:
             max(0, min(1279, int(x_value))),
             max(0, min(719, int(y_value))),
         )
-        if event == cv2.EVENT_LBUTTONDOWN and not self.complete:
+        if event == cv2.EVENT_LBUTTONDOWN:
             self.drag_start = point
             self.drag_end = point
             if self.latest_frame is not None:
@@ -159,49 +140,46 @@ class RegionSelector:
         elif event == cv2.EVENT_LBUTTONUP and self.drag_start is not None:
             self.drag_end = point
             rectangle = self._rectangle(self.drag_start, self.drag_end)
-            name = self.current_name
-            if rectangle["width"] >= 10 and rectangle["height"] >= 10:
-                self.rectangles.append((name, rectangle))
-                self.message = f"Saved {name}; select the next region"
+            margin = self.document["detection"]["slot_interior_margin_px"]
+            if min(rectangle["width"], rectangle["height"]) > 2 * float(margin):
+                self.history.append(self.rectangle)
+                self.rectangle = rectangle
+                self.message = "DOWN selected - press S to save"
             else:
-                self.message = "Selection is too small; drag again"
-            self.drag_start = None
-            self.drag_end = None
-            self.frozen_frame = None
+                self.message = "Selection too small - drag again"
+            self._cancel_drag()
 
-    def undo(self):
-        if self.drag_start is not None:
-            self.drag_start = None
-            self.drag_end = None
-            self.frozen_frame = None
-        elif self.rectangles:
-            name, _ = self.rectangles.pop()
-            self.message = f"Undid {name}"
-
-    def reset(self):
-        self.rectangles.clear()
+    def _cancel_drag(self):
         self.drag_start = None
         self.drag_end = None
         self.frozen_frame = None
-        self.message = "Cleared; start again from WORKSPACE"
+
+    def undo(self):
+        if self.drag_start is None:
+            self.rectangle = self.history.pop() if self.history else None
+        self._cancel_drag()
+        self.message = "Previous DOWN restored" if self.rectangle else "Drag to select DOWN"
+
+    def reset(self):
+        self._cancel_drag()
+        self.rectangle = None
+        self.history.clear()
+        self.message = "Drag to select DOWN"
 
     def save(self, path: Path):
         if not self.complete:
-            self.message = "All four regions are required before saving"
+            self.message = "Select DOWN before saving"
             return False
         document = copy.deepcopy(self.document)
         document["calibrated"] = True
-        document["regions"] = {
-            name: copy.deepcopy(rectangle)
-            for name, rectangle in self.rectangles
-        }
+        document["regions"] = {"down": copy.deepcopy(self.rectangle)}
         try:
             save_material_pickup_config(path, document)
         except MaterialPickupError as error:
             self.message = f"Save failed: {error}"
             return False
         self.document = document
-        self.message = f"Saved: {path.expanduser().resolve()}"
+        self.message = "DOWN saved - drag to replace or press Q to quit"
         return True
 
     def draw(self, live_frame: np.ndarray) -> np.ndarray:
@@ -210,33 +188,16 @@ class RegionSelector:
             self.frozen_frame.copy()
             if self.frozen_frame is not None else live_frame.copy()
         )
-        for name, rectangle in self.rectangles:
-            first = (rectangle["x"], rectangle["y"])
-            second = (
-                rectangle["x"] + rectangle["width"],
-                rectangle["y"] + rectangle["height"],
-            )
-            cv2.rectangle(base, first, second, REGION_COLORS[name], 2)
-            cv2.putText(
-                base, name.upper(), (first[0] + 4, first[1] + 22),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, REGION_COLORS[name], 2,
-                cv2.LINE_AA,
-            )
-        if self.drag_start is not None and self.drag_end is not None:
-            name = self.current_name
+        rectangle = self.rectangle
+        if self.drag_start is not None:
             rectangle = self._rectangle(self.drag_start, self.drag_end)
-            cv2.rectangle(
-                base, (rectangle["x"], rectangle["y"]),
-                (rectangle["x"] + rectangle["width"],
-                 rectangle["y"] + rectangle["height"]),
-                REGION_COLORS[name], 2,
-            )
+        if rectangle is not None:
+            draw_down_region(base, rectangle)
 
-        next_item = self.current_name or "DONE - PRESS S"
         cv2.rectangle(base, (8, 8), (1270, 86), (0, 0, 0), -1)
         cv2.putText(
             base,
-            f"Next: {next_item.upper()} | Drag=select U=undo R=reset S=save Q=quit",
+            "DOWN | Drag=select/replace   U=undo   R=reset   S=save   Q=quit",
             (18, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.67,
             (255, 255, 255), 2, cv2.LINE_AA,
         )
@@ -266,7 +227,7 @@ def run(args: argparse.Namespace) -> None:
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(window_name, 1280, 720)
     cv2.setMouseCallback(window_name, selector.mouse_callback)
-    print("框选顺序：整个活动区 -> 左抓取区 -> 右抓取区 -> 下抓取区")
+    print("拖动鼠标框选夹爪正下方的物料，S 保存，U 撤销，R 重画，Q 退出。")
     try:
         while True:
             if selector.frozen_frame is None:
@@ -286,7 +247,7 @@ def run(args: argparse.Namespace) -> None:
                 selector.reset()
             elif key in (ord("s"), ord("S")):
                 if selector.save(args.config):
-                    print(selector.message)
+                    print(f"已保存下框 {selector.rectangle} 到 {args.config}")
     finally:
         camera.release()
         cv2.destroyAllWindows()

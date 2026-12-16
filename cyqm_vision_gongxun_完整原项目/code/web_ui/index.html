@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>鲁班猫 RK3588 实时视觉回传与交互控制台</title>
+<style>
+  :root {
+    --bg-0: #0b0f17;
+    --bg-1: #131a26;
+    --bg-2: #1b2434;
+    --bg-3: #253146;
+    --border: #2c3a52;
+    --text-0: #f0f4fa;
+    --text-1: #a9b7cc;
+    --text-2: #73849e;
+    --accent: #38bdf8;
+    --accent-strong: #0284c7;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg-0);
+    color: var(--text-0);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* Top Header */
+  .topbar {
+    height: 54px;
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 8px var(--amber);
+  }
+  .status-dot.online { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .metrics {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--text-1);
+    font-variant-numeric: tabular-nums;
+  }
+  .pill strong { color: var(--text-0); }
+  .pill.rec-active {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: var(--red);
+    color: #fecaca;
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  select, input[type="number"], input[type="text"] {
+    background: var(--bg-2);
+    color: var(--text-0);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+    outline: none;
+  }
+  select:focus, input:focus { border-color: var(--accent); }
+
+  button {
+    background: var(--bg-2);
+    color: var(--text-0);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  button:hover { background: var(--bg-3); border-color: #3f5375; }
+  button.active, button.primary {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: var(--accent);
+    color: #bae6fd;
+  }
+  button.danger {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: var(--red);
+    color: #fecaca;
+  }
+  button.success {
+    background: rgba(34, 197, 94, 0.16);
+    border-color: var(--green);
+    color: #bbf7d0;
+  }
+
+  /* Main Workspace */
+  .workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .stage-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #070a10;
+    position: relative;
+  }
+
+  /* Interactive Toolbar above video */
+  .toolbar {
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .tool-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .tool-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--border);
+    margin: 0 4px;
+  }
+  .tool-hint {
+    font-size: 12px;
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.09);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    padding: 4px 10px;
+    border-radius: 5px;
+  }
+
+  /* Video Canvas Viewport */
+  .viewport {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 10px;
+  }
+  .video-wrap {
+    position: relative;
+    max-width: 100%;
+    max-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #05070b;
+  }
+  #streamImg {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 135px);
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    pointer-events: none;
+  }
+  #overlayCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+
+  /* Floating 8x Pixel Loupe */
+  .loupe {
+    position: fixed;
+    pointer-events: none;
+    z-index: 50;
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 7px;
+    display: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+    backdrop-filter: blur(6px);
+  }
+  .loupe canvas {
+    display: block;
+    border: 1px solid #334155;
+    border-radius: 4px;
+    image-rendering: pixelated;
+  }
+  .loupe-meta {
+    margin-top: 5px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-0);
+    font-variant-numeric: tabular-nums;
+  }
+  .swatch-inline {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    border: 1px solid #fff;
+    vertical-align: middle;
+    margin-right: 4px;
+  }
+
+  /* Right Sidebar */
+  .sidebar {
+    width: 360px;
+    background: var(--bg-1);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-0);
+  }
+  .tab-btn {
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    padding: 11px 6px;
+    font-size: 12.5px;
+    color: var(--text-1);
+  }
+  .tab-btn:hover { background: var(--bg-1); }
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: var(--bg-1);
+    font-weight: 600;
+  }
+  .tab-panel {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .tab-panel.active { display: flex; }
+
+  .card {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .card-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-0);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .card-sub {
+    font-size: 11.5px;
+    color: var(--text-1);
+    line-height: 1.45;
+  }
+  .mode-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .mode-grid button.full { grid-column: 1 / -1; }
+  .mask-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+  }
+  .telemetry-box {
+    background: var(--bg-0);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #cbd5e1;
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+  }
+  .kv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--text-1);
+  }
+  .slider-head span:last-child {
+    color: var(--text-0);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .switch-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .rec-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  .rec-item {
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .rec-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rec-meta small { display: block; color: var(--text-2); font-size: 10.5px; }
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid var(--accent);
+    color: var(--text-0);
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    z-index: 100;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .toast.show { opacity: 1; }
+  @media (max-width: 1024px) {
+    .workspace { flex-direction: column; overflow-y: auto; }
+    .sidebar { width: 100%; border-left: none; border-top: 1px solid var(--border); }
+    body { height: auto; overflow: auto; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand">
+      <span id="statusDot" class="status-dot"></span>
+      <span>鲁班猫 RK3588 视觉回传与交互台</span>
+    </div>
+
+    <div class="metrics">
+      <span class="pill">帧率 <strong id="fpsText">--</strong> FPS</span>
+      <span class="pill">分辨率 <strong id="resText">1280×720</strong></span>
+      <span class="pill">模式 <strong id="modeBadge">IDLE</strong></span>
+      <span id="recBadge" class="pill" style="display:none;">● REC <strong id="recTimer">0.0s</strong></span>
+    </div>
+
+    <div class="top-actions">
+      <select id="cameraSelect" title="切换视频输入源"></select>
+      <button id="refreshCamBtn" title="重新扫描热插拔摄像头">刷新相机</button>
+      <button id="autoBrightTopBtn" class="success" title="开启自动曝光与白平衡，解决室内光线偏暗">室内自动提亮</button>
+      <button id="demoQuickBtn" title="无摄像头时开启工训动态虚拟场景">虚拟演练源</button>
+      <button id="freezeBtn" title="定格当前帧用于精确测距或取色 (快捷键 Space)">冻结画面</button>
+      <button id="snapQuickBtn" class="primary" title="立即保存当前画面到电脑">抓拍截图</button>
+      <button id="recQuickBtn" title="启动/停止板载 H.264 MP4 录像">板载录像</button>
+      <button id="fullscreenBtn" title="全屏交互工作台">全屏</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- Left / Center Video Stage -->
+    <section class="stage-col">
+      <div class="toolbar">
+        <div class="tool-group">
+          <button class="tool-btn active" data-tool="loupe">1 放大镜取色</button>
+          <button class="tool-btn" data-tool="track">2 框选跟踪</button>
+          <button class="tool-btn" data-tool="ruler">3 测距标尺</button>
+          <button class="tool-btn" data-tool="laser">4 激光笔</button>
+          <button class="tool-btn" data-tool="pen">5 画笔标注</button>
+
+          <span class="tool-divider"></span>
+
+          <button id="reticleBtn" title="中心十字靶标与辅助网格">中心靶标</button>
+          <select id="trackerAlgo" title="目标跟踪算法" style="display:none;">
+            <option value="csrt">CSRT 高精度跟踪</option>
+            <option value="kcf">KCF 高速跟踪</option>
+          </select>
+          <button id="stopTrackBtn" class="danger" style="display:none;">停止跟踪</button>
+
+          <input type="color" id="penColor" value="#38bdf8" title="画笔/激光笔颜色" style="width:28px;height:28px;border:none;background:none;cursor:pointer;" />
+          <button id="clearOverlayBtn" title="清空测距线与画笔涂鸦">清空标注</button>
+        </div>
+
+        <div id="toolHint" class="tool-hint">移动鼠标查看 8× 像素放大镜，左键点击读取板载精确 OpenCV HSV</div>
+      </div>
+
+      <div class="viewport" id="viewport">
+        <div class="video-wrap" id="videoWrap">
+          <img id="streamImg" src="/stream.mjpg?embed=1" alt="LubanCat Live Stream" />
+          <canvas id="overlayCanvas"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Control Sidebar -->
+    <aside class="sidebar">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tabVision">互动与视觉</button>
+        <button class="tab-btn" data-tab="tabCamera">相机与调参</button>
+        <button class="tab-btn" data-tab="tabMedia">标尺与录制</button>
+      </div>
+
+      <!-- Tab 1: Live Camera Interaction, GongXun Vision & Pixel HSV -->
+      <div class="tab-panel active" id="tabVision">
+        <div class="card">
+          <div class="card-title">
+            <span>摄像头实时体感与趣味互动</span>
+            <button id="resetFxBtn" style="padding:3px 8px;font-size:11px;">重置得分</button>
+          </div>
+          <div class="card-sub">对着摄像头挥手、晃动发光鼠标/物块，或在画面点击鼠标即可实时互动：</div>
+          <div class="mode-grid">
+            <button class="fx-btn active full" data-fx="none">关闭特效（标准画面）</button>
+            <button class="fx-btn" data-fx="bubble_pop">体感拍气泡游戏</button>
+            <button class="fx-btn" data-fx="motion_radar">移动侦测雷达</button>
+            <button class="fx-btn" data-fx="light_trail">霓虹光绘残影</button>
+            <button class="fx-btn" data-fx="cyber_edge">赛博霓虹轮廓</button>
+          </div>
+          <div class="telemetry-box" id="fxScoreBox" style="display:none;">气泡得分: 0 | 连击: x1</div>
+        </div>
+        <div class="card">
+          <div class="card-title">
+            <span>工训赛视觉算法叠加</span>
+            <button id="reloadVisionBtn" style="padding:3px 8px;font-size:11px;">重载配置</button>
+          </div>
+          <div class="mode-grid">
+            <button class="mode-btn active full" data-mode="idle">纯画面预览 (Idle)</button>
+            <button class="mode-btn" data-mode="turntable">转盘圆心 (A)</button>
+            <button class="mode-btn" data-mode="material_pickup">六色物料 (M)</button>
+            <button class="mode-btn" data-mode="ring_station">三圆环工位 (R)</button>
+            <button class="mode-btn" data-mode="ring_stacking">码垛中环直线 (S)</button>
+          </div>
+          <div class="telemetry-box" id="visionTelemetry">等待遥测数据…</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>六色 HSV 阈值透视高亮</span>
+          </div>
+          <div class="card-sub">按当前标定文件实时高亮对应颜色区域，快速排查漏检与串色：</div>
+          <div class="mask-grid">
+            <button class="mask-btn active" data-cid="0">关闭</button>
+            <button class="mask-btn" data-cid="1">1 红</button>
+            <button class="mask-btn" data-cid="2">2 黄</button>
+            <button class="mask-btn" data-cid="3">3 蓝</button>
+            <button class="mask-btn" data-cid="4">4 绿</button>
+            <button class="mask-btn" data-cid="5">5 黑</button>
+            <button class="mask-btn" data-cid="6" style="grid-column: span 2;">6 浅蓝</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>板载原图精确像素取色器</span>
+            <button id="copyHsvBtn" style="padding:3px 8px;font-size:11px;">复制 HSV</button>
+          </div>
+          <div class="telemetry-box" id="pixelDetailBox">
+            在画面上左键点击任意位置，即可读取未经 JPEG 压缩损失的板载真实 BGR / OpenCV HSV / LAB 数值与六色命中结果。
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>目标框选跟踪遥测</span>
+          </div>
+          <div class="telemetry-box" id="trackerBox">
+            未启用跟踪（切换到「2 框选跟踪」在画面拖拽框选任意目标即可锁定追踪）
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Camera Pipeline & V4L2 Controls -->
+      <div class="tab-panel" id="tabCamera">
+        <div class="card">
+          <div class="card-title"><span>画面预处理与推流画质</span></div>
+          <div class="switch-grid">
+            <button id="undistortBtn" class="active">畸变矫正: 开</button>
+            <button id="flipHBtn">水平镜像: 关</button>
+            <button id="flipVBtn">垂直翻转: 关</button>
+            <button id="rotate180Btn">180° 旋转</button>
+          </div>
+          <div class="slider-row" style="margin-top:4px;">
+            <div class="slider-head"><span>MJPEG 推流画质 (越低越省带宽)</span><span id="jpegVal">82</span></div>
+            <input type="range" id="jpegSlider" min="40" max="95" value="82" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>V4L2 硬件曝光与白平衡调参</span>
+            <span id="v4l2StateTag" style="font-size:11px;color:var(--text-2);">读取中</span>
+          </div>
+          <div class="switch-grid">
+            <button id="manualExpBtn">手动锁定曝光</button>
+            <button id="autoWbBtn">自动白平衡</button>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head"><span>曝光时间 (exposure_time_absolute)</span><span id="val_exposure_time_absolute">260</span></div>
+            <input type="range" class="v4l2-slider" data-key="exposure_time_absolute" min="10" max="2500" step="5" value="260" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>感光增益 (gain)</span><span id="val_gain">48</span></div>
+            <input type="range" class="v4l2-slider" data-key="gain" min="0" max="255" step="1" value="48" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>色温 (white_balance_temperature)</span><span id="val_white_balance_temperature">4500</span></div>
+            <input type="range" class="v4l2-slider" data-key="white_balance_temperature" min="2800" max="6500" step="50" value="4500" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>亮度 (brightness)</span><span id="val_brightness">0</span></div>
+            <input type="range" class="v4l2-slider" data-key="brightness" min="-64" max="64" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>对比度 (contrast)</span><span id="val_contrast">34</span></div>
+            <input type="range" class="v4l2-slider" data-key="contrast" min="0" max="100" step="1" value="34" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>饱和度 (saturation)</span><span id="val_saturation">68</span></div>
+            <input type="range" class="v4l2-slider" data-key="saturation" min="0" max="128" step="1" value="68" />
+          </div>
+
+          <div class="switch-grid" style="margin-top:4px;">
+            <button id="saveControlsBtn" class="success">保存到配置文件</button>
+            <button id="restoreAutoBtn">恢复全自动曝光</button>
+          </div>
+          <div class="card-sub">保存后将同步写入 <code>camera_controls.json</code>，主程序与六色标定打开时直接沿用。</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Ruler Calibration, Snapshots & Recordings -->
+      <div class="tab-panel" id="tabMedia">
+        <div class="card">
+          <div class="card-title"><span>测距标尺与物理比例尺 (px → mm)</span></div>
+          <div class="card-sub">切换到「3 测距标尺」在画面点击两点测距。若已知最后一段实物的真实毫米长度，输入后点击校准即可自动换算 mm：</div>
+          <div class="kv-row">
+            <span>当前比例尺 (px/mm)</span>
+            <input type="number" id="pxPerMmInput" step="0.01" min="0.01" value="2.50" style="width:95px;" />
+          </div>
+          <div class="kv-row">
+            <span>用已知长度校准 (mm)</span>
+            <div style="display:flex;gap:5px;">
+              <input type="number" id="knownMmInput" step="0.5" min="1" value="50" style="width:70px;" />
+              <button id="calibrateScaleBtn">一键校准</button>
+            </div>
+          </div>
+          <div class="telemetry-box" id="rulerReadout">暂无测量线段</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>高清抓拍下载到电脑</span></div>
+          <div class="mode-grid">
+            <button id="snapRawBtn">板载无损原图 PNG</button>
+            <button id="snapOverlayBtn">含算法框 PNG</button>
+            <button id="snapCompositeBtn" class="primary full">连同网页画笔/标尺合成截图 PNG</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>板载 MP4 录像库</span>
+            <button id="refreshRecBtn" style="padding:3px 8px;font-size:11px;">刷新列表</button>
+          </div>
+          <div class="switch-grid">
+            <button id="startRecBtn" class="success">开始板载录像</button>
+            <button id="stopRecBtn" class="danger">停止并保存</button>
+          </div>
+          <div class="rec-list" id="recList">
+            <div class="card-sub">暂无录像文件</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Floating 8x Loupe -->
+  <div class="loupe" id="loupeBox">
+    <canvas id="loupeCanvas" width="120" height="120"></canvas>
+    <div class="loupe-meta" id="loupeMeta">X: 0, Y: 0</div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const streamImg = document.getElementById('streamImg');
+  const overlay = document.getElementById('overlayCanvas');
+  const ctx = overlay.getContext('2d');
+  const loupeBox = document.getElementById('loupeBox');
+  const loupeCanvas = document.getElementById('loupeCanvas');
+  const loupeCtx = loupeCanvas.getContext('2d');
+  const sampleCanvas = document.createElement('canvas');
+  const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+  const state = {
+    frameW: 1280,
+    frameH: 720,
+    tool: 'loupe',
+    showReticle: false,
+    frozen: false,
+    undistort: true,
+    flipH: false,
+    flipV: false,
+    recording: false,
+    lastHsvCopy: '',
+    // Interactive annotations in image pixel coordinates [0..frameW, 0..frameH]
+    trackDrag: null,
+    rulerPending: null,
+    rulerSegments: [],
+    strokes: [],
+    activeStroke: null,
+    laserPoints: [],
+    pinnedPixel: null,
+  };
+
+  const TOOL_HINTS = {
+    loupe: '移动鼠标查看 8× 像素放大镜，左键点击读取板载精确 OpenCV HSV 与六色匹配',
+    track: '在画面上按住鼠标左键拖出矩形框，松开即锁定目标实时跟踪',
+    ruler: '左键点击起点 P1，再次左键点击终点 P2 完成测距（右键取消当前未闭合起点）',
+    laser: '按住左键或移动拖拽产生高亮激光指示轨迹（1.5 秒自动消隐）',
+    pen: '按住左键在画面上自由涂鸦标记重点区域（可点「清空标注」擦除）',
+  };
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  async function api(path, options = {}) {
+    const opts = { ...options };
+    if (opts.body && typeof opts.body === 'object') {
+      opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      opts.body = JSON.stringify(opts.body);
+    }
+    const res = await fetch(path, opts);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // Convert client mouse event to exact camera frame coordinates
+  function eventToImageCoords(e) {
+    const rect = streamImg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: 0, y: 0, inside: false };
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    const inside = nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1;
+    const x = Math.max(0, Math.min(state.frameW - 1, Math.round(nx * state.frameW)));
+    const y = Math.max(0, Math.min(state.frameH - 1, Math.round(ny * state.frameH)));
+    return { x, y, inside };
+  }
+
+  function syncOverlaySize() {
+    const rect = streamImg.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    if (overlay.width !== w || overlay.height !== h) {
+      overlay.width = w;
+      overlay.height = h;
+    }
+  }
+
+  function imgToCanvas(pt) {
+    return {
+      x: (pt.x / state.frameW) * overlay.width,
+      y: (pt.y / state.frameH) * overlay.height,
+    };
+  }
+
+  // RGB [0..255] to OpenCV HSV [0..179, 0..255, 0..255]
+  function rgbToOpenCvHsv(r, g, b) {
+    const rf = r / 255, gf = g / 255, bf = b / 255;
+    const max = Math.max(rf, gf, bf), min = Math.min(rf, gf, bf);
+    const d = max - min;
+    let h = 0;
+    if (d !== 0) {
+      if (max === rf) h = ((gf - bf) / d) % 6;
+      else if (max === gf) h = (bf - rf) / d + 2;
+      else h = (rf - gf) / d + 4;
+      h = Math.round(h * 30);
+      if (h < 0) h += 180;
+    }
+    const s = max === 0 ? 0 : Math.round((d / max) * 255);
+    const v = Math.round(max * 255);
+    return [h, s, v];
+  }
+
+  function updateLoupe(e, imgPt) {
+    if (state.tool !== 'loupe' || !imgPt.inside || !streamImg.naturalWidth) {
+      loupeBox.style.display = 'none';
+      return;
+    }
+    const nw = streamImg.naturalWidth;
+    const nh = streamImg.naturalHeight;
+    if (sampleCanvas.width !== nw || sampleCanvas.height !== nh) {
+      sampleCanvas.width = nw;
+      sampleCanvas.height = nh;
+    }
+    try {
+      sampleCtx.drawImage(streamImg, 0, 0, nw, nh);
+      const patch = 15;
+      const half = Math.floor(patch / 2);
+      const sx = Math.max(0, Math.min(nw - patch, imgPt.x - half));
+      const sy = Math.max(0, Math.min(nh - patch, imgPt.y - half));
+
+      loupeCtx.imageSmoothingEnabled = false;
+      loupeCtx.clearRect(0, 0, 120, 120);
+      loupeCtx.drawImage(sampleCanvas, sx, sy, patch, patch, 0, 0, 120, 120);
+
+      // Pixel grid & center cell highlight
+      loupeCtx.strokeStyle = 'rgba(255,255,255,0.12)';
+      loupeCtx.lineWidth = 1;
+      const cell = 120 / patch;
+      for (let i = 1; i < patch; i++) {
+        loupeCtx.beginPath();
+        loupeCtx.moveTo(i * cell, 0); loupeCtx.lineTo(i * cell, 120);
+        loupeCtx.moveTo(0, i * cell); loupeCtx.lineTo(120, i * cell);
+        loupeCtx.stroke();
+      }
+      const cxIdx = imgPt.x - sx;
+      const cyIdx = imgPt.y - sy;
+      loupeCtx.strokeStyle = '#38bdf8';
+      loupeCtx.lineWidth = 2;
+      loupeCtx.strokeRect(cxIdx * cell, cyIdx * cell, cell, cell);
+
+      const px = sampleCtx.getImageData(imgPt.x, imgPt.y, 1, 1).data;
+      const [h, s, v] = rgbToOpenCvHsv(px[0], px[1], px[2]);
+      const hex = '#' + [px[0], px[1], px[2]].map(n => n.toString(16).padStart(2, '0').toUpperCase()).join('');
+      document.getElementById('loupeMeta').innerHTML =
+        `<div><span class="swatch-inline" style="background:${hex}"></span><strong>(${imgPt.x}, ${imgPt.y})</strong> ${hex}</div>` +
+        `<div>HSV: <strong>${h}, ${s}, ${v}</strong></div>` +
+        `<div>RGB: ${px[0]}, ${px[1]}, ${px[2]}</div>`;
+
+      const offset = 20;
+      let lx = e.clientX + offset;
+      let ly = e.clientY + offset;
+      if (lx + 150 > window.innerWidth) lx = e.clientX - 155;
+      if (ly + 195 > window.innerHeight) ly = e.clientY - 195;
+      loupeBox.style.left = `${lx}px`;
+      loupeBox.style.top = `${ly}px`;
+      loupeBox.style.display = 'block';
+    } catch (_) {
+      loupeBox.style.display = 'none';
+    }
+  }
+
+  function renderOverlay() {
+    syncOverlaySize();
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    const now = performance.now();
+
+    // 1. Center Reticle & Grid
+    if (state.showReticle) {
+      const cx = overlay.width / 2;
+      const cy = overlay.height / 2;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.lineWidth = 1;
+      for (const f of [1 / 3, 2 / 3]) {
+        ctx.beginPath();
+        ctx.moveTo(overlay.width * f, 0); ctx.lineTo(overlay.width * f, overlay.height);
+        ctx.moveTo(0, overlay.height * f); ctx.lineTo(overlay.width, overlay.height * f);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+      ctx.beginPath();
+      ctx.moveTo(cx - 48, cy); ctx.lineTo(cx + 48, cy);
+      ctx.moveTo(cx, cy - 48); ctx.lineTo(cx, cy + 48);
+      ctx.stroke();
+      for (const r of [28, 75, 140]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Pinned Pixel Marker
+    if (state.pinnedPixel) {
+      const p = imgToCanvas(state.pinnedPixel);
+      ctx.save();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Persistent Pen Strokes
+    for (const stroke of state.strokes) {
+      if (stroke.points.length < 2) continue;
+      ctx.save();
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      stroke.points.forEach((pt, idx) => {
+        const c = imgToCanvas(pt);
+        if (idx === 0) ctx.moveTo(c.x, c.y);
+        else ctx.lineTo(c.x, c.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Fading Laser Pointer Trail
+    state.laserPoints = state.laserPoints.filter(p => now - p.t < 1500);
+    if (state.laserPoints.length >= 2) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = 1; i < state.laserPoints.length; i++) {
+        const a = state.laserPoints[i - 1];
+        const b = state.laserPoints[i];
+        if (b.t - a.t > 160) continue;
+        const alpha = Math.max(0, 1 - (now - b.t) / 1500);
+        const ca = imgToCanvas(a);
+        const cb = imgToCanvas(b);
+        ctx.strokeStyle = `rgba(244, 63, 94, ${alpha * 0.9})`;
+        ctx.shadowColor = '#fb7185';
+        ctx.shadowBlur = 12;
+        ctx.lineWidth = 4.5 * alpha + 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ca.x, ca.y);
+        ctx.lineTo(cb.x, cb.y);
+        ctx.stroke();
+      }
+      const head = state.laserPoints[state.laserPoints.length - 1];
+      if (now - head.t < 180) {
+        const ch = imgToCanvas(head);
+        ctx.fillStyle = '#fff';
+        ctx.shadowColor = '#f43f5e';
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.arc(ch.x, ch.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 5. Ruler Segments
+    const pxPerMm = Math.max(0.01, parseFloat(document.getElementById('pxPerMmInput').value) || 1);
+    const allSegs = [...state.rulerSegments];
+    if (state.rulerPending && state.rulerPending.hover) {
+      allSegs.push({ p1: state.rulerPending.p1, p2: state.rulerPending.hover, preview: true });
+    }
+    for (const seg of allSegs) {
+      const c1 = imgToCanvas(seg.p1);
+      const c2 = imgToCanvas(seg.p2);
+      const dx = seg.p2.x - seg.p1.x;
+      const dy = seg.p2.y - seg.p1.y;
+      const distPx = Math.hypot(dx, dy);
+      const distMm = distPx / pxPerMm;
+      const deg = (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(1);
+
+      ctx.save();
+      ctx.strokeStyle = seg.preview ? '#fbbf24' : '#22c55e';
+      ctx.lineWidth = 2.2;
+      if (seg.preview) ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(c1.x, c1.y);
+      ctx.lineTo(c2.x, c2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const c of [c1, c2]) {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const label = `${distPx.toFixed(1)}px (${distMm.toFixed(1)}mm) | ${deg}°`;
+      ctx.font = '600 12px "Segoe UI", sans-serif';
+      const tw = ctx.measureText(label).width;
+      const mx = (c1.x + c2.x) / 2 - tw / 2 - 6;
+      const my = (c1.y + c2.y) / 2 - 12;
+      ctx.fillStyle = 'rgba(11, 15, 23, 0.86)';
+      ctx.fillRect(mx, my - 13, tw + 12, 20);
+      ctx.fillStyle = '#86efac';
+      ctx.fillText(label, mx + 6, my + 1);
+      ctx.restore();
+    }
+
+    // 6. Tracker Selection Drag Box
+    if (state.trackDrag) {
+      const c1 = imgToCanvas(state.trackDrag.start);
+      const c2 = imgToCanvas(state.trackDrag.end);
+      const x = Math.min(c1.x, c2.x), y = Math.min(c1.y, c2.y);
+      const w = Math.abs(c2.x - c1.x), h = Math.abs(c2.y - c1.y);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
+
+    requestAnimationFrame(renderOverlay);
+  }
+
+  function updateRulerReadout() {
+    const el = document.getElementById('rulerReadout');
+    if (!state.rulerSegments.length) {
+      el.textContent = '暂无测量线段';
+      return;
+    }
+    const last = state.rulerSegments[state.rulerSegments.length - 1];
+    const dx = last.p2.x - last.p1.x;
+    const dy = last.p2.y - last.p1.y;
+    const distPx = Math.hypot(dx, dy);
+    const pxPerMm = Math.max(0.01, parseFloat(document.getElementById('pxPerMmInput').value) || 1);
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    el.innerHTML =
+      `最新线段 P1(${last.p1.x},${last.p1.y}) → P2(${last.p2.x},${last.p2.y})<br>` +
+      `ΔX = ${dx >= 0 ? '+' : ''}${dx} px, ΔY = ${dy >= 0 ? '+' : ''}${dy} px<br>` +
+      `像素距离 = <strong>${distPx.toFixed(2)} px</strong> | 物理距离 = <strong>${(distPx / pxPerMm).toFixed(2)} mm</strong><br>` +
+      `倾角 = ${angle.toFixed(2)}°（共 ${state.rulerSegments.length} 条线段）`;
+  }
+
+  // Mouse interactions on overlay canvas
+  overlay.addEventListener('mousemove', (e) => {
+    const pt = eventToImageCoords(e);
+    updateLoupe(e, pt);
+
+    if (state.tool === 'track' && state.trackDrag) {
+      state.trackDrag.end = pt;
+    } else if (state.tool === 'ruler' && state.rulerPending) {
+      state.rulerPending.hover = pt;
+    } else if (state.tool === 'pen' && state.activeStroke) {
+      state.activeStroke.points.push(pt);
+    } else if (state.tool === 'laser' && (e.buttons === 1 || state.laserActive)) {
+      state.laserPoints.push({ x: pt.x, y: pt.y, t: performance.now() });
+    }
+  });
+
+  overlay.addEventListener('mouseleave', () => {
+    loupeBox.style.display = 'none';
+  });
+
+  overlay.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (state.rulerPending) {
+      state.rulerPending = null;
+      showToast('已取消当前测距起点');
+    }
+  });
+
+  overlay.addEventListener('mousedown', async (e) => {
+    if (e.button !== 0) return;
+    const pt = eventToImageCoords(e);
+    if (!pt.inside) return;
+
+    if (state.tool === 'loupe') {
+      state.pinnedPixel = pt;
+      api('/api/fx/click', { method: 'POST', body: { x: pt.x, y: pt.y } }).catch(() => {});
+      try {
+        const info = await api(`/api/pixel?x=${pt.x}&y=${pt.y}`);
+        state.lastHsvCopy = `HSV(${info.hsv.join(', ')})`;
+        const matchHtml = info.matched_colors && info.matched_colors.length
+          ? `<span style="color:#4ade80;font-weight:600;">命中标定色: ${info.matched_colors.join(', ')}</span>`
+          : `<span style="color:#94a3b8;">未命中当前六色阈值</span>`;
+        document.getElementById('pixelDetailBox').innerHTML =
+          `<div><span class="swatch-inline" style="background:${info.hex}"></span>坐标 <strong>(${info.x}, ${info.y})</strong> | ${info.hex}</div>` +
+          `<div>OpenCV HSV: <strong style="color:#38bdf8;">H=${info.hsv[0]}, S=${info.hsv[1]}, V=${info.hsv[2]}</strong></div>` +
+          `<div>OpenCV LAB: L=${info.lab[0]}, A=${info.lab[1]}, B=${info.lab[2]} | BGR=(${info.bgr.join(',')})</div>` +
+          `<div>${matchHtml}</div>`;
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (state.tool === 'track') {
+      state.trackDrag = { start: pt, end: pt };
+    } else if (state.tool === 'ruler') {
+      if (!state.rulerPending) {
+        state.rulerPending = { p1: pt, hover: pt };
+      } else {
+        state.rulerSegments.push({ p1: state.rulerPending.p1, p2: pt });
+        state.rulerPending = null;
+        updateRulerReadout();
+      }
+    } else if (state.tool === 'pen') {
+      const color = document.getElementById('penColor').value;
+      state.activeStroke = { color, points: [pt] };
+      state.strokes.push(state.activeStroke);
+    } else if (state.tool === 'laser') {
+      state.laserPoints.push({ x: pt.x, y: pt.y, t: performance.now() });
+    }
+  });
+
+  window.addEventListener('mouseup', async () => {
+    state.activeStroke = null;
+    if (state.trackDrag) {
+      const { start, end } = state.trackDrag;
+      state.trackDrag = null;
+      const x = Math.min(start.x, end.x);
+      const y = Math.min(start.y, end.y);
+      const w = Math.abs(end.x - start.x);
+      const h = Math.abs(end.y - start.y);
+      if (w >= 12 && h >= 12) {
+        const algo = document.getElementById('trackerAlgo').value;
+        try {
+          await api('/api/tracker/start', { method: 'POST', body: { x, y, w, h, algorithm: algo } });
+          showToast(`已锁定目标跟踪 (${w}×${h} px)`);
+        } catch (err) {
+          showToast(`启动跟踪失败: ${err.message}`);
+        }
+      } else {
+        showToast('框选区域太小，请按住左键拖出包含目标的矩形框');
+      }
+    }
+  });
+
+  // Tool switching
+  function setTool(tool) {
+    state.tool = tool;
+    document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
+    document.getElementById('toolHint').textContent = TOOL_HINTS[tool] || '';
+    document.getElementById('trackerAlgo').style.display = tool === 'track' ? '' : 'none';
+    if (tool !== 'loupe') loupeBox.style.display = 'none';
+  }
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    btn.addEventListener('click', () => setTool(btn.dataset.tool));
+  });
+
+  // Sidebar Tabs
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === btn.dataset.tab));
+    });
+  });
+
+  // Reticle & Clear Overlay
+  document.getElementById('reticleBtn').addEventListener('click', (e) => {
+    state.showReticle = !state.showReticle;
+    e.currentTarget.classList.toggle('active', state.showReticle);
+  });
+  document.getElementById('clearOverlayBtn').addEventListener('click', () => {
+    state.rulerPending = null;
+    state.rulerSegments = [];
+    state.strokes = [];
+    state.pinnedPixel = null;
+    updateRulerReadout();
+    showToast('已清空画面标尺与涂鸦标注');
+  });
+
+  // Tracker stop
+  document.getElementById('stopTrackBtn').addEventListener('click', async () => {
+    await api('/api/tracker/stop', { method: 'POST' });
+    showToast('已取消目标跟踪');
+  });
+
+  // Interactive FX modes
+  document.querySelectorAll('.fx-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        const s = await api('/api/settings', { method: 'POST', body: { interactive_fx: btn.dataset.fx } });
+        applyStatusToUi(s);
+        if (btn.dataset.fx === 'bubble_pop') showToast('已开启体感拍气泡！对着镜头挥手或点击气泡即可戳破得分');
+      } catch (err) { showToast(err.message); }
+    });
+  });
+  document.getElementById('resetFxBtn').addEventListener('click', async () => {
+    const s = await api('/api/fx/reset', { method: 'POST' });
+    applyStatusToUi(s);
+    showToast('已重置互动得分与残影');
+  });
+  document.getElementById('autoBrightTopBtn').addEventListener('click', async () => {
+    await api('/api/camera/controls', { method: 'POST', body: { controls: {}, auto: true } });
+    loadV4l2Controls();
+    showToast('已开启自动曝光与白平衡，画面已自动提亮！');
+  });
+
+  // Vision modes & Color mask highlight
+  document.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        const s = await api('/api/settings', { method: 'POST', body: { vision_mode: btn.dataset.mode } });
+        applyStatusToUi(s);
+      } catch (err) { showToast(err.message); }
+    });
+  });
+
+  document.querySelectorAll('.mask-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const cid = parseInt(btn.dataset.cid, 10);
+      const s = await api('/api/settings', { method: 'POST', body: { color_highlight: cid } });
+      applyStatusToUi(s);
+    });
+  });
+
+  document.getElementById('reloadVisionBtn').addEventListener('click', async () => {
+    await api('/api/vision/reload', { method: 'POST' });
+    showToast('已重新加载六色阈值与视觉检测配置');
+  });
+
+  document.getElementById('copyHsvBtn').addEventListener('click', async () => {
+    if (!state.lastHsvCopy) return showToast('请先在画面上点击取色');
+    await navigator.clipboard.writeText(state.lastHsvCopy);
+    showToast(`已复制: ${state.lastHsvCopy}`);
+  });
+
+  // Camera switcher & Demo source
+  async function refreshCameras() {
+    try {
+      const data = await api('/api/cameras');
+      const sel = document.getElementById('cameraSelect');
+      sel.innerHTML = '';
+      for (const cam of data.cameras) {
+        const opt = document.createElement('option');
+        opt.value = cam.id;
+        opt.textContent = cam.label;
+        sel.appendChild(opt);
+      }
+      if (data.status) {
+        sel.value = data.status.requested_device;
+        applyStatusToUi(data.status);
+      }
+    } catch (err) { showToast(err.message); }
+  }
+
+  document.getElementById('cameraSelect').addEventListener('change', async (e) => {
+    const s = await api('/api/camera/select', { method: 'POST', body: { device: e.target.value } });
+    applyStatusToUi(s);
+    loadV4l2Controls();
+  });
+  document.getElementById('refreshCamBtn').addEventListener('click', () => {
+    refreshCameras();
+    showToast('已刷新摄像头列表');
+  });
+  document.getElementById('demoQuickBtn').addEventListener('click', async () => {
+    const next = document.getElementById('cameraSelect').value === 'demo' ? 'auto' : 'demo';
+    const s = await api('/api/camera/select', { method: 'POST', body: { device: next } });
+    await refreshCameras();
+    applyStatusToUi(s);
+    showToast(next === 'demo' ? '已切换到动态虚拟工训场景' : '已切回自动物理摄像头');
+  });
+
+  // Freeze / Transforms / JPEG Quality
+  document.getElementById('freezeBtn').addEventListener('click', async () => {
+    const s = await api('/api/settings', { method: 'POST', body: { frozen: !state.frozen } });
+    applyStatusToUi(s);
+  });
+  document.getElementById('undistortBtn').addEventListener('click', async () => {
+    const s = await api('/api/settings', { method: 'POST', body: { undistort_enabled: !state.undistort } });
+    applyStatusToUi(s);
+  });
+  document.getElementById('flipHBtn').addEventListener('click', async () => {
+    const s = await api('/api/settings', { method: 'POST', body: { flip_h: !state.flipH } });
+    applyStatusToUi(s);
+  });
+  document.getElementById('flipVBtn').addEventListener('click', async () => {
+    const s = await api('/api/settings', { method: 'POST', body: { flip_v: !state.flipV } });
+    applyStatusToUi(s);
+  });
+  document.getElementById('rotate180Btn').addEventListener('click', async () => {
+    const next = !(state.flipH && state.flipV);
+    const s = await api('/api/settings', { method: 'POST', body: { flip_h: next, flip_v: next } });
+    applyStatusToUi(s);
+  });
+  document.getElementById('jpegSlider').addEventListener('input', (e) => {
+    document.getElementById('jpegVal').textContent = e.target.value;
+  });
+  document.getElementById('jpegSlider').addEventListener('change', async (e) => {
+    await api('/api/settings', { method: 'POST', body: { jpeg_quality: parseInt(e.target.value, 10) } });
+  });
+
+  // V4L2 Controls
+  let v4l2State = { auto_exposure: 1, white_balance_automatic: 1 };
+  async function loadV4l2Controls() {
+    try {
+      const res = await api('/api/camera/controls');
+      const c = res.controls || {};
+      v4l2State = { ...v4l2State, ...c };
+      document.getElementById('v4l2StateTag').textContent = res.supported ? `已连接 (${res.device})` : '待接入物理相机';
+      document.getElementById('manualExpBtn').classList.toggle('active', c.auto_exposure === 1);
+      document.getElementById('manualExpBtn').textContent = c.auto_exposure === 1 ? '手动曝光: 锁定' : '自动曝光: 开启';
+      document.getElementById('autoWbBtn').classList.toggle('active', c.white_balance_automatic === 1);
+      document.getElementById('autoWbBtn').textContent = c.white_balance_automatic === 1 ? '自动白平衡: 开' : '手动色温: 锁定';
+
+      document.querySelectorAll('.v4l2-slider').forEach(sl => {
+        const key = sl.dataset.key;
+        if (c[key] !== undefined) {
+          sl.value = c[key];
+          const label = document.getElementById(`val_${key}`);
+          if (label) label.textContent = c[key];
+        }
+      });
+    } catch (_) {}
+  }
+
+  function collectV4l2Controls() {
+    const controls = {
+      auto_exposure: v4l2State.auto_exposure ?? 1,
+      white_balance_automatic: v4l2State.white_balance_automatic ?? 1,
+    };
+    document.querySelectorAll('.v4l2-slider').forEach(sl => {
+      controls[sl.dataset.key] = parseInt(sl.value, 10);
+    });
+    return controls;
+  }
+
+  document.querySelectorAll('.v4l2-slider').forEach(sl => {
+    sl.addEventListener('input', () => {
+      const label = document.getElementById(`val_${sl.dataset.key}`);
+      if (label) label.textContent = sl.value;
+    });
+    sl.addEventListener('change', async () => {
+      if (sl.dataset.key === 'exposure_time_absolute') v4l2State.auto_exposure = 1;
+      if (sl.dataset.key === 'white_balance_temperature') v4l2State.white_balance_automatic = 0;
+      const res = await api('/api/camera/controls', { method: 'POST', body: { controls: collectV4l2Controls() } });
+      if (res.applied_live) showToast('已实时更新相机硬件参数');
+      loadV4l2Controls();
+    });
+  });
+
+  document.getElementById('manualExpBtn').addEventListener('click', async () => {
+    v4l2State.auto_exposure = v4l2State.auto_exposure === 1 ? 3 : 1;
+    await api('/api/camera/controls', { method: 'POST', body: { controls: collectV4l2Controls() } });
+    loadV4l2Controls();
+  });
+  document.getElementById('autoWbBtn').addEventListener('click', async () => {
+    v4l2State.white_balance_automatic = v4l2State.white_balance_automatic === 1 ? 0 : 1;
+    await api('/api/camera/controls', { method: 'POST', body: { controls: collectV4l2Controls() } });
+    loadV4l2Controls();
+  });
+  document.getElementById('saveControlsBtn').addEventListener('click', async () => {
+    await api('/api/camera/controls', { method: 'POST', body: { controls: collectV4l2Controls(), save: true } });
+    showToast('已保存到 camera_controls.json！');
+  });
+  document.getElementById('restoreAutoBtn').addEventListener('click', async () => {
+    await api('/api/camera/controls', { method: 'POST', body: { controls: {}, auto: true } });
+    loadV4l2Controls();
+    showToast('已恢复相机自动曝光与自动白平衡');
+  });
+
+  // Scale calibration
+  document.getElementById('calibrateScaleBtn').addEventListener('click', () => {
+    if (!state.rulerSegments.length) return showToast('请先用「3 测距标尺」在已知实物两端画一条线段');
+    const last = state.rulerSegments[state.rulerSegments.length - 1];
+    const distPx = Math.hypot(last.p2.x - last.p1.x, last.p2.y - last.p1.y);
+    const mm = Math.max(0.1, parseFloat(document.getElementById('knownMmInput').value) || 50);
+    const scale = distPx / mm;
+    document.getElementById('pxPerMmInput').value = scale.toFixed(3);
+    updateRulerReadout();
+    showToast(`比例尺已校准: 1 mm = ${scale.toFixed(3)} px`);
+  });
+  document.getElementById('pxPerMmInput').addEventListener('change', updateRulerReadout);
+
+  // Snapshots & Recordings
+  function triggerDownload(url, filename) {
+    const a = document.createElement('a');
+    a.href = url;
+    if (filename) a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  document.getElementById('snapRawBtn').addEventListener('click', () => triggerDownload('/api/snapshot?mode=clean'));
+  document.getElementById('snapOverlayBtn').addEventListener('click', () => triggerDownload('/api/snapshot?mode=overlay'));
+  document.getElementById('snapQuickBtn').addEventListener('click', () => triggerDownload('/api/snapshot?mode=overlay'));
+
+  document.getElementById('snapCompositeBtn').addEventListener('click', () => {
+    if (!streamImg.naturalWidth) return showToast('暂无画面');
+    const c = document.createElement('canvas');
+    c.width = state.frameW;
+    c.height = state.frameH;
+    const cctx = c.getContext('2d');
+    cctx.drawImage(streamImg, 0, 0, c.width, c.height);
+    cctx.drawImage(overlay, 0, 0, c.width, c.height);
+    c.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      triggerDownload(url, `lubancat_annotated_${Date.now()}.png`);
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    }, 'image/png');
+  });
+
+  async function refreshRecordings() {
+    try {
+      const data = await api('/api/recordings');
+      const box = document.getElementById('recList');
+      if (!data.recordings.length) {
+        box.innerHTML = '<div class="card-sub">暂无录像文件</div>';
+        return;
+      }
+      box.innerHTML = data.recordings.map(r => {
+        const mb = (r.size_bytes / 1048576).toFixed(2);
+        return `<div class="rec-item">
+          <div class="rec-meta" title="${r.name}">${r.name}<small>${r.modified} | ${mb} MB</small></div>
+          <div style="display:flex;gap:4px;">
+            <button onclick="window.location.href='/api/recordings/${encodeURIComponent(r.name)}'">下载</button>
+            <button class="danger" data-del="${r.name}">删</button>
+          </div>
+        </div>`;
+      }).join('');
+      box.querySelectorAll('[data-del]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await api(`/api/recordings/${encodeURIComponent(btn.dataset.del)}`, { method: 'DELETE' });
+          refreshRecordings();
+        });
+      });
+    } catch (_) {}
+  }
+
+  async function toggleRecording(wantStart) {
+    try {
+      if (wantStart) {
+        const s = await api('/api/record/start', { method: 'POST' });
+        applyStatusToUi(s);
+        showToast('已开始板载 MP4 录像');
+      } else {
+        const s = await api('/api/record/stop', { method: 'POST' });
+        applyStatusToUi(s);
+        await refreshRecordings();
+        showToast(s.last_saved_recording ? `已保存录像: ${s.last_saved_recording}` : '录像已停止');
+      }
+    } catch (err) { showToast(err.message); }
+  }
+  document.getElementById('recQuickBtn').addEventListener('click', () => toggleRecording(!state.recording));
+  document.getElementById('startRecBtn').addEventListener('click', () => toggleRecording(true));
+  document.getElementById('stopRecBtn').addEventListener('click', () => toggleRecording(false));
+  document.getElementById('refreshRecBtn').addEventListener('click', refreshRecordings);
+
+  // Fullscreen (保留顶部交互工具栏与右侧控制面板)
+  document.getElementById('fullscreenBtn').addEventListener('click', () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+    if (e.key === '1') setTool('loupe');
+    else if (e.key === '2') setTool('track');
+    else if (e.key === '3') setTool('ruler');
+    else if (e.key === '4') setTool('laser');
+    else if (e.key === '5') setTool('pen');
+    else if (e.code === 'Space') { e.preventDefault(); document.getElementById('freezeBtn').click(); }
+    else if (e.key === 'f' || e.key === 'F') document.getElementById('fullscreenBtn').click();
+  });
+
+  function applyStatusToUi(s) {
+    state.frameW = s.width || 1280;
+    state.frameH = s.height || 720;
+    state.frozen = !!s.frozen;
+    state.undistort = !!s.undistort_enabled;
+    state.flipH = !!s.flip_h;
+    state.flipV = !!s.flip_v;
+    state.recording = !!(s.recording && s.recording.active);
+
+    document.getElementById('statusDot').classList.toggle('online', !!s.connected);
+    document.getElementById('fpsText').textContent = (s.fps ?? 0).toFixed(1);
+    document.getElementById('resText').textContent = `${state.frameW}×${state.frameH}`;
+    document.getElementById('modeBadge').textContent = (s.vision_mode || 'idle').toUpperCase();
+    document.getElementById('demoQuickBtn').classList.toggle('active', s.active_device === 'demo');
+    document.getElementById('freezeBtn').classList.toggle('active', state.frozen);
+    document.getElementById('freezeBtn').textContent = state.frozen ? '解冻画面' : '冻结画面';
+
+    document.getElementById('undistortBtn').classList.toggle('active', state.undistort);
+    document.getElementById('undistortBtn').textContent = `畸变矫正: ${state.undistort ? '开' : '关'}`;
+    document.getElementById('flipHBtn').classList.toggle('active', state.flipH);
+    document.getElementById('flipHBtn').textContent = `水平镜像: ${state.flipH ? '开' : '关'}`;
+    document.getElementById('flipVBtn').classList.toggle('active', state.flipV);
+    document.getElementById('flipVBtn').textContent = `垂直翻转: ${state.flipV ? '开' : '关'}`;
+
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === s.vision_mode));
+    document.querySelectorAll('.fx-btn').forEach(b => b.classList.toggle('active', b.dataset.fx === (s.interactive_fx || 'none')));
+    document.querySelectorAll('.mask-btn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.cid, 10) === s.color_highlight));
+
+    const fxBox = document.getElementById('fxScoreBox');
+    if (s.interactive_fx === 'bubble_pop') {
+      fxBox.style.display = '';
+      fxBox.innerHTML = `气泡游戏得分: <strong style="color:#4ade80;">${s.fx_score ?? 0}</strong> | 连击: <strong style="color:#38bdf8;">x${Math.max(1, s.fx_combo ?? 1)}</strong>`;
+    } else {
+      fxBox.style.display = 'none';
+    }
+
+    if (s.vision) {
+      const ms = s.vision.processing_ms !== undefined ? ` | 算法耗时 ${s.vision.processing_ms} ms` : '';
+      document.getElementById('visionTelemetry').textContent = `${s.vision.summary || ''}${ms}`;
+    }
+
+    const tr = s.tracker || {};
+    document.getElementById('stopTrackBtn').style.display = tr.active ? '' : 'none';
+    if (tr.active && tr.bbox) {
+      document.getElementById('trackerBox').innerHTML =
+        `算法: <strong>${(tr.algorithm || '').toUpperCase()}</strong> | 速度: <strong>${tr.speed_px_s} px/s</strong><br>` +
+        `位置框: X=${tr.bbox[0]}, Y=${tr.bbox[1]}, W=${tr.bbox[2]}, H=${tr.bbox[3]}` +
+        (tr.lost_frames > 0 ? `<br><span style="color:#f87171;">目标遮挡/丢失 (${tr.lost_frames} 帧)</span>` : '');
+    } else {
+      document.getElementById('trackerBox').textContent = '未启用跟踪（切换到「2 框选跟踪」在画面拖拽框选任意目标即可锁定追踪）';
+    }
+
+    const recBadge = document.getElementById('recBadge');
+    const recBtn = document.getElementById('recQuickBtn');
+    if (state.recording) {
+      recBadge.style.display = '';
+      recBadge.classList.add('rec-active');
+      document.getElementById('recTimer').textContent = `${s.recording.seconds.toFixed(1)}s`;
+      recBtn.classList.add('danger');
+      recBtn.textContent = '停止录像';
+    } else {
+      recBadge.style.display = 'none';
+      recBtn.classList.remove('danger');
+      recBtn.textContent = '板载录像';
+    }
+  }
+
+  async function pollStatus() {
+    try {
+      const s = await api('/api/status');
+      applyStatusToUi(s);
+    } catch (_) {
+      document.getElementById('statusDot').classList.remove('online');
+    }
+  }
+
+  // Kickoff
+  refreshCameras();
+  loadV4l2Controls();
+  refreshRecordings();
+  setInterval(pollStatus, 650);
+  requestAnimationFrame(renderOverlay);
+})();
+</script>
+</body>
+</html>
